@@ -26,6 +26,7 @@ using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.ViewModels;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 using R3;
 
@@ -45,6 +46,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
     private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly IDesktopSettingsRepository _settings;
     private readonly IInspectorActionService _inspectorActions;
+    private readonly IConversationMuteStateService _muteState;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<ChatsSidebarViewModel> _logger;
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
@@ -101,6 +104,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IDesktopSettingsRepository settings,
         IInspectorActionService inspectorActions,
+        IConversationMuteStateService muteState,
+        TimeProvider timeProvider,
         ILogger<ChatsSidebarViewModel> logger)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -112,6 +117,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
+        _muteState = muteState ?? throw new ArgumentNullException(nameof(muteState));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var directView = _directList.CreateView(x => x);
@@ -295,6 +302,112 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         if (result.IsFailure)
         {
             _logger.LogWarning("Delete Contact failed for {PeerId}: {Error}", conversation.PeerOrGroupId, result.Error.Description);
+        }
+    }
+
+    /// <summary>
+    /// Context-menu [ Contact Info / Group Info ] — opens the inspector for the row's
+    /// target. Selection MUST change before <see cref="IShellNavigationStateService.OpenInspector"/>:
+    /// the inspector closes whenever <c>SelectedConversationId</c> changes while open, so
+    /// opening first would instantly close it again.
+    /// </summary>
+    [RelayCommand]
+    private void OpenConversationInspector(ConversationSummaryModel? conversation)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        _navigationService.SelectConversation(channelId);
+        _navigationService.OpenInspector(conversation.Kind == ConversationChannelKind.Group
+            ? new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(channelId.Value))
+            : new InspectorTarget(InspectorTargetKind.DirectPeer, conversation.PeerOrGroupId));
+    }
+
+    /// <summary>Context-menu [ Mute / Unmute ] — quick-toggle between Off and Always;
+    /// finer presets live on the inspector's mute combo.</summary>
+    [RelayCommand]
+    private async Task ToggleConversationMuteAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        await _muteState.SetMuteAsync(
+            persona.IdentityId,
+            channelId,
+            conversation.IsMuted ? MuteDurationPreset.Off : MuteDurationPreset.Always,
+            _timeProvider.GetUtcNow(),
+            ct).ConfigureAwait(true);
+    }
+
+    /// <summary>Context-menu [ Clear History ] — erases the local message view for either
+    /// row kind; the contact / membership stays.</summary>
+    [RelayCommand]
+    private async Task ClearConversationHistoryAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Clear History",
+            $"Erase all messages in {conversation.DisplayName} on this device? The conversation stays.",
+            "Clear History",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _inspectorActions
+            .ClearChannelHistoryAsync(persona.IdentityId, channelId, ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Clear History failed for channel {ChannelId}: {Error}", channelId.Value, result.Error.Description);
+        }
+    }
+
+    /// <summary>Context-menu [ Leave Group ] — self-eviction mirroring the inspector's
+    /// Leave Group; publishes GroupMemberRemoved so session/draft teardown fires.</summary>
+    [RelayCommand]
+    private async Task LeaveGroupAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation is null || conversation.Kind != ConversationChannelKind.Group
+            || conversation.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Leave Group",
+            $"Leave {conversation.DisplayName}? You will no longer receive its messages.",
+            "Leave Group",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _inspectorActions
+            .EvictGroupMemberAsync(channelId, persona.IdentityId, persona.IdentityId, ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Leave Group failed for channel {ChannelId}: {Error}", channelId.Value, result.Error.Description);
         }
     }
 

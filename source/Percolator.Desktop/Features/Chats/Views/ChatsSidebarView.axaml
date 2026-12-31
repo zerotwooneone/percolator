@@ -99,6 +99,23 @@
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
                                         <Grid.ContextFlyout>
                                             <MenuFlyout>
+                                                <MenuItem Header="Contact Info"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).OpenConversationInspectorCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding !IsPendingOutbound}" />
+                                                <MenuItem Header="Mute Notifications"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding !IsMuted}" />
+                                                <MenuItem Header="Unmute Notifications"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsMuted}" />
+                                                <MenuItem Header="Clear History"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ClearConversationHistoryCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding !IsPendingOutbound}" />
+                                                <Separator />
                                                 <MenuItem Header="Delete Contact"
                                                           Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).DeletePeerCommand}"
                                                           CommandParameter="{Binding}" />
@@ -212,6 +229,28 @@
                                         behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
                                         behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
+                                        <Grid.ContextFlyout>
+                                            <MenuFlyout>
+                                                <MenuItem Header="Group Info"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).OpenConversationInspectorCommand}"
+                                                          CommandParameter="{Binding}" />
+                                                <MenuItem Header="Mute Notifications"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding !IsMuted}" />
+                                                <MenuItem Header="Unmute Notifications"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsMuted}" />
+                                                <MenuItem Header="Clear History"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ClearConversationHistoryCommand}"
+                                                          CommandParameter="{Binding}" />
+                                                <Separator />
+                                                <MenuItem Header="Leave Group"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).LeaveGroupCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </MenuFlyout>
+                                        </Grid.ContextFlyout>
                                         <controls:PeerAvatar Grid.Column="0"
                                                              DisplayName="{Binding DisplayName}"
                                                              IdentityKeyHex="{Binding PeerOrGroupId.Value}"

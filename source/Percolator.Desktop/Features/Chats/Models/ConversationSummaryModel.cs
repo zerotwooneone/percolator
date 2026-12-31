@@ -73,6 +73,11 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     [ObservableProperty]
     private bool _isSelected;
 
+    /// <summary>Mute flag enriched canonically by ConversationStateService ([UISS-011]);
+    /// drives the sidebar Mute/Unmute menu label.</summary>
+    [ObservableProperty]
+    private bool _isMuted;
+
     public ConversationSummaryModel(
         ChannelId? conversationId,
         PublicIdentityId peerOrGroupId,
@@ -86,7 +91,8 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         bool isPendingOutbound = false,
         ConversationDeliveryStatus deliveryStatus = ConversationDeliveryStatus.None,
         string? avatarHash = null,
-        byte[]? avatarBytes = null)
+        byte[]? avatarBytes = null,
+        bool isMuted = false)
     {
         ConversationId = conversationId;
         PeerOrGroupId = peerOrGroupId;
@@ -101,5 +107,6 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         _deliveryStatus = deliveryStatus;
         _avatarHash = avatarHash;
         _avatarBytes = avatarBytes;
+        _isMuted = isMuted;
     }
 }

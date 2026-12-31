@@ -39,6 +39,8 @@ public sealed class ConversationStateServiceTests
     private Mock<IPeerProfileQueryService> _peerProfileQueryMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private Mock<IGroupAvatarCache> _groupAvatarCacheMock = null!;
+    private Mock<IConversationMuteStateService> _muteStateMock = null!;
+    private Subject<ConversationMuteChanged> _muteChanged = null!;
     private ServiceProvider _serviceProvider = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
@@ -63,6 +65,16 @@ public sealed class ConversationStateServiceTests
             .Setup(c => c.GetAvatarAsync(
                 It.IsAny<ChannelId>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
+        _muteStateMock = new Mock<IConversationMuteStateService>();
+        _muteChanged = new Subject<ConversationMuteChanged>();
+        _muteStateMock
+            .SetupGet(m => m.ConversationMuteChanged)
+            .Returns(_muteChanged);
+        _muteStateMock
+            .Setup(m => m.IsMutedAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<ChannelId>(),
+                It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
         _serviceProvider = new ServiceCollection()
             .AddSingleton(_peerProfileQueryMock.Object)
             .BuildServiceProvider();
@@ -111,6 +123,7 @@ public sealed class ConversationStateServiceTests
     public void TearDown()
     {
         _currentPersonaChanged.Dispose();
+        _muteChanged.Dispose();
         _eventBus.Dispose();
         _serviceProvider.Dispose();
     }
@@ -124,6 +137,7 @@ public sealed class ConversationStateServiceTests
             _serviceProvider.GetRequiredService<IServiceScopeFactory>(),
             _avatarCacheMock.Object,
             _groupAvatarCacheMock.Object,
+            _muteStateMock.Object,
             _eventBus,
             NullLogger<ConversationStateService>.Instance,
             _timeProvider);
@@ -137,16 +151,18 @@ public sealed class ConversationStateServiceTests
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
         var avatarCache = _avatarCacheMock.Object;
         var groupAvatarCache = _groupAvatarCacheMock.Object;
+        var muteState = _muteStateMock.Object;
 
-        Action act1 = () => new ConversationStateService(null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, _eventBus, logger, _timeProvider);
-        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, _eventBus, logger, _timeProvider);
-        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, groupAvatarCache, _eventBus, logger, _timeProvider);
-        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, groupAvatarCache, _eventBus, logger, _timeProvider);
-        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, groupAvatarCache, _eventBus, logger, _timeProvider);
-        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, _eventBus, logger, _timeProvider);
-        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, null!, logger, _timeProvider);
-        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, _eventBus, logger, null!);
-        Action act10 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, _eventBus, logger, _timeProvider);
+        Action act1 = () => new ConversationStateService(null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
+        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
+        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
+        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
+        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
+        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, _eventBus, logger, _timeProvider);
+        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, null!, logger, _timeProvider);
+        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, null!);
+        Action act10 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, _eventBus, logger, _timeProvider);
+        Action act11 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, null!, _eventBus, logger, _timeProvider);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -157,6 +173,7 @@ public sealed class ConversationStateServiceTests
         act8.Should().Throw<ArgumentNullException>();
         act9.Should().Throw<ArgumentNullException>();
         act10.Should().Throw<ArgumentNullException>();
+        act11.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -232,6 +249,78 @@ public sealed class ConversationStateServiceTests
         _groupAvatarCacheMock.Verify(
             c => c.GetAvatarAsync(channelId, "abc123", It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Test]
+    public async Task LoadConversationsForPersonaAsync_MutedChannel_SetsIsMuted()
+    {
+        var channelId = ChannelId.New();
+        var convRead = new ConversationSummaryReadModel(
+            channelId,
+            ConversationChannelKind.Direct,
+            _peerId,
+            "Bob Chat",
+            "Hey Alice",
+            (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            0,
+            _peerId,
+            IsPendingAcceptance: false,
+            RelayEndpoint: null,
+            RelayIdentityId: null);
+
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
+        _muteStateMock
+            .Setup(m => m.IsMutedAsync(_personaId, channelId, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
+        using var service = CreateService();
+        await service.LoadConversationsForPersonaAsync(_personaId);
+
+        service.Conversations.Should().ContainSingle().Which.IsMuted.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ConversationMuteChanged_FlipsIsMutedOnLiveModel()
+    {
+        var channelId = ChannelId.New();
+        var convRead = new ConversationSummaryReadModel(
+            channelId,
+            ConversationChannelKind.Direct,
+            _peerId,
+            "Bob Chat",
+            "Hey Alice",
+            (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            0,
+            _peerId,
+            IsPendingAcceptance: false,
+            RelayEndpoint: null,
+            RelayIdentityId: null);
+
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
+
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns(_personaModel);
+        using var service = CreateService();
+        await service.LoadConversationsForPersonaAsync(_personaId);
+
+        var conv = service.Conversations.Should().ContainSingle().Subject;
+        conv.IsMuted.Should().BeFalse();
+
+        _muteChanged.OnNext(new ConversationMuteChanged(
+            _personaId, channelId, ConversationMuteState.Always.Instance));
+        conv.IsMuted.Should().BeTrue();
+
+        _muteChanged.OnNext(new ConversationMuteChanged(
+            _personaId, channelId, ConversationMuteState.Off.Instance));
+        conv.IsMuted.Should().BeFalse();
+
+        _muteChanged.OnNext(new ConversationMuteChanged(
+            PublicIdentityId.New(), channelId, ConversationMuteState.Always.Instance));
+        conv.IsMuted.Should().BeFalse("mute changes for other personas must not touch this session's models");
     }
 
     [Test]

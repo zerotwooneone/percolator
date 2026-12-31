@@ -43,6 +43,7 @@ public sealed class ConversationStateService : IConversationStateService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IGroupAvatarCache _groupAvatarCache;
+    private readonly IConversationMuteStateService _muteState;
     private readonly ILogger<ConversationStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -66,6 +67,7 @@ public sealed class ConversationStateService : IConversationStateService
         IServiceScopeFactory scopeFactory,
         IPersonaAvatarCache avatarCache,
         IGroupAvatarCache groupAvatarCache,
+        IConversationMuteStateService muteState,
         IEventSubscriber eventSubscriber,
         ILogger<ConversationStateService> logger,
         TimeProvider timeProvider)
@@ -76,11 +78,34 @@ public sealed class ConversationStateService : IConversationStateService
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _groupAvatarCache = groupAvatarCache ?? throw new ArgumentNullException(nameof(groupAvatarCache));
+        _muteState = muteState ?? throw new ArgumentNullException(nameof(muteState));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
         _conversationsView = _conversationsList.CreateView(x => x);
+
+        // Mute changes made on any surface funnel through ConversationMuteChanged;
+        // flip the canonical model flag under the UI-thread lock ([UISS-002]) — the
+        // observable fires off the SetMuteAsync call path, which is not UI-affine.
+        muteState.ConversationMuteChanged
+            .Subscribe(evt => OnUiThread.Post(() =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || evt.OwnerId != _activePersonaId)
+                    {
+                        return;
+                    }
+
+                    var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId);
+                    if (match != null)
+                    {
+                        match.IsMuted = evt.State.IsMutedAt(_timeProvider.GetUtcNow());
+                    }
+                }
+            }))
+            .AddTo(ref _bag);
 
         _reloadRequests
             .ThrottleFirstLast(CoalesceWindow, _timeProvider)
@@ -412,7 +437,7 @@ public sealed class ConversationStateService : IConversationStateService
 
             try
             {
-                var (conversations, profiles, avatarByPeer) =
+                var (conversations, profiles, avatarByPeer, mutedChannels) =
                     await OffUiThread.RunAsync(t => FetchConversationsAsync(personaId, t), linkedCts.Token)
                         .ConfigureAwait(false);
 
@@ -447,7 +472,8 @@ public sealed class ConversationStateService : IConversationStateService
                                 isPendingOutbound: false,
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
                                 avatarHash: conv.AvatarHash,
-                                avatarBytes: avatarByPeer.GetValueOrDefault(peerId)));
+                                avatarBytes: avatarByPeer.GetValueOrDefault(peerId),
+                                isMuted: mutedChannels.Contains(conv.ChannelId)));
                         }
     
                         // Preserve existing pending outbound items that haven't established connection yet
@@ -473,6 +499,7 @@ public sealed class ConversationStateService : IConversationStateService
                                 existing.UnreadCount = wanted.UnreadCount;
                                 existing.IsPendingOutbound = wanted.IsPendingOutbound;
                                 existing.DeliveryStatus = wanted.DeliveryStatus;
+                                existing.IsMuted = wanted.IsMuted;
                             });
 
                         return true;
@@ -504,7 +531,8 @@ public sealed class ConversationStateService : IConversationStateService
     /// </summary>
     private async Task<(IReadOnlyList<ConversationSummaryReadModel> Conversations,
                         IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> Profiles,
-                        Dictionary<PublicIdentityId, byte[]?> Avatars)> FetchConversationsAsync(
+                        Dictionary<PublicIdentityId, byte[]?> Avatars,
+                        HashSet<ChannelId> MutedChannels)> FetchConversationsAsync(
         PublicIdentityId personaId,
         CancellationToken ct)
     {
@@ -545,7 +573,17 @@ public sealed class ConversationStateService : IConversationStateService
                 await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, conv.AvatarHash, ct).ConfigureAwait(false);
         }
 
-        return (conversations, profiles, avatarByPeer);
+        var mutedChannels = new HashSet<ChannelId>();
+        var nowUtc = _timeProvider.GetUtcNow();
+        foreach (var conv in conversations)
+        {
+            if (await _muteState.IsMutedAsync(personaId, conv.ChannelId, nowUtc, ct).ConfigureAwait(false))
+            {
+                mutedChannels.Add(conv.ChannelId);
+            }
+        }
+
+        return (conversations, profiles, avatarByPeer, mutedChannels);
     }
 
     private void TriggerReload(PublicIdentityId personaId)

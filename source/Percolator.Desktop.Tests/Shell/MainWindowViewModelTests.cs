@@ -130,6 +130,8 @@ public sealed class MainWindowViewModelTests
             _peerDeletionWorkflowMock.Object,
             new Mock<IDesktopSettingsRepository>().Object,
             new Mock<IInspectorActionService>().Object,
+            new Mock<IConversationMuteStateService>().Object,
+            TimeProvider.System,
             NullLogger<ChatsSidebarViewModel>.Instance);
 
         var eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(
