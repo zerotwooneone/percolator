@@ -144,6 +144,11 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddScoped<IPeerAvatarQueryService, Percolator.Application.Profiles.PeerAvatarQueryService>();
         services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();
 
+        // Group avatar cache ([UISS-011]): hash-keyed singleton feeding
+        // ConversationStateService's canonical AvatarBytes enrichment; resolves the
+        // scoped profile/serializer/blob services per call via IServiceScopeFactory.
+        services.AddSingleton<IGroupAvatarCache, GroupAvatarCache>();
+
         // App-payload dispatch surface for the mailbox drain (DRAIN-06): without these,
         // the shared IAppRouter registers no handlers and drained payloads die as
         // unhandled terminal rejections.

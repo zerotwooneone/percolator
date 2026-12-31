@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Persistence.Repositories;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
@@ -328,6 +329,13 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
             ? channelActivityMs
             : latest.ReceivedAtUnixMs ?? latest.TimestampUnixMs;
 
+        // Group-only avatar hint: every avatar mutation rewrites the serialized
+        // reference, so its hash flips on set/change and goes null on clear.
+        string? avatarHash = kind == ConversationChannelKind.Group
+            && channel.GroupAvatarSerializedReference is { } serializedReference
+            ? Convert.ToHexString(SHA256.HashData(serializedReference))[..16]
+            : null;
+
         return new ConversationSummaryReadModel(
             ChannelId.FromGuid(channel.Id),
             kind,
@@ -339,6 +347,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
             lastAuthorId,
             isPendingAcceptance,
             relayEndpoint,
-            relayIdentityId);
+            relayIdentityId,
+            avatarHash);
     }
 }

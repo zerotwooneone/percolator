@@ -49,7 +49,6 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
     private readonly ObservableList<ConversationSummaryModel> _groupList = new();
-    private readonly HashSet<Guid> _groupAvatarFetches = new();
     private readonly object _lock = new();
     private RelayChatOrderDto? _chatOrder;
 
@@ -532,41 +531,5 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         DirectCount = direct.Count;
         GroupCount = groups.Count;
         ApplySelectionFlags();
-        _ = RefreshGroupAvatarsAsync(groups);
-    }
-
-    /// <summary>
-    /// Fills group avatars from the encrypted blob store — <see cref="ConversationStateService"/>
-    /// does not carry group avatar bytes, so the sidebar resolves them lazily, at most
-    /// once per channel per session.
-    /// </summary>
-    private async Task RefreshGroupAvatarsAsync(IReadOnlyList<ConversationSummaryModel> groups)
-    {
-        foreach (var group in groups)
-        {
-            if (group.ConversationId is not { } channelId || group.AvatarBytes is { Length: > 0 })
-            {
-                continue;
-            }
-            if (!_groupAvatarFetches.Add(channelId.Value))
-            {
-                continue;
-            }
-
-            try
-            {
-                var bytes = await _inspectorActions
-                    .GetGroupAvatarBytesAsync(channelId)
-                    .ConfigureAwait(true);
-                if (bytes is { Length: > 0 })
-                {
-                    group.AvatarBytes = bytes;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Group avatar fetch failed for channel {ChannelId}", channelId.Value);
-            }
-        }
     }
 }

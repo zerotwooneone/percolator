@@ -381,26 +381,4 @@ public sealed class ChatsSidebarViewModelTests
         _navigationService.SelectConversation(null);
         directConv.IsSelected.Should().BeFalse();
     }
-
-    [Test]
-    public void GroupConversations_FillAvatarBytesFromBlobStore()
-    {
-        var avatarBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
-        var channelId = ChannelId.New();
-        _inspectorActionsMock
-            .Setup(a => a.GetGroupAvatarBytesAsync(channelId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(avatarBytes);
-
-        using var vm = CreateViewModel();
-        var groupConv = new ConversationSummaryModel(
-            channelId, PublicIdentityId.New(), "Ops Group", ConversationChannelKind.Group,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
-        _fakeConversationService.BackingList.Add(groupConv);
-
-        _navigationService.NavigateToRelay(_relayId);
-
-        vm.GroupConversations.Should().ContainSingle()
-            .Which.AvatarBytes.Should().BeSameAs(avatarBytes,
-                "group rows resolve their encrypted avatar through the inspector action facade");
-    }
 }

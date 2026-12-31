@@ -20,4 +20,8 @@ public sealed record ConversationSummaryReadModel(
     PublicIdentityId? LastAuthorId,
     bool IsPendingAcceptance,
     string? RelayEndpoint,
-    PublicIdentityId? RelayIdentityId);
+    PublicIdentityId? RelayIdentityId,
+    /// <summary>Group-only: SHA256 (hex, truncated) of the serialized avatar reference —
+    /// a mutation-sensitive hint the desktop avatar cache uses as a fast-path key.
+    /// Null for direct conversations and avatar-less groups.</summary>
+    string? AvatarHash = null);

@@ -42,6 +42,7 @@ public sealed class ConversationStateService : IConversationStateService
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPersonaAvatarCache _avatarCache;
+    private readonly IGroupAvatarCache _groupAvatarCache;
     private readonly ILogger<ConversationStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -64,6 +65,7 @@ public sealed class ConversationStateService : IConversationStateService
         ICurrentPersonaService currentPersonaService,
         IServiceScopeFactory scopeFactory,
         IPersonaAvatarCache avatarCache,
+        IGroupAvatarCache groupAvatarCache,
         IEventSubscriber eventSubscriber,
         ILogger<ConversationStateService> logger,
         TimeProvider timeProvider)
@@ -73,6 +75,7 @@ public sealed class ConversationStateService : IConversationStateService
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
+        _groupAvatarCache = groupAvatarCache ?? throw new ArgumentNullException(nameof(groupAvatarCache));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -443,6 +446,7 @@ public sealed class ConversationStateService : IConversationStateService
                                 unreadCount: conv.UnreadCount,
                                 isPendingOutbound: false,
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
+                                avatarHash: conv.AvatarHash,
                                 avatarBytes: avatarByPeer.GetValueOrDefault(peerId)));
                         }
     
@@ -530,6 +534,15 @@ public sealed class ConversationStateService : IConversationStateService
         foreach (var peerId in directPeerIds)
         {
             avatarByPeer[peerId] = await _avatarCache.GetPeerAvatarAsync(personaId, peerId, ct).ConfigureAwait(false);
+        }
+
+        // Group avatars ride the same pipeline ([UISS-011]): the hash-keyed cache makes
+        // reloads cheap and SyncInPlace never wipes group AvatarBytes to null. Seeded
+        // under the synthetic channel-id key the desired build resolves for groups.
+        foreach (var conv in conversations.Where(c => c.Kind == ConversationChannelKind.Group))
+        {
+            avatarByPeer[new PublicIdentityId(conv.ChannelId.Value)] =
+                await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, conv.AvatarHash, ct).ConfigureAwait(false);
         }
 
         return (conversations, profiles, avatarByPeer);
