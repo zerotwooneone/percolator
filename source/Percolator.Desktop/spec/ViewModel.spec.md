@@ -15,7 +15,7 @@ Any file governed by this specification MUST include this header comment on line
 
 | ID | Category | MUST DO (Mandatory) | MUST NOT DO (Strictly Prohibited) |
 | :-: | :--- | :--- | :--- |
-| **[VM-001]** | **Base Class Lifecycle** | Inherit from `ViewModelBase` (`ObservableObject` + `DisposableBag Bag` + `IDisposable`). Override `DisposeCore()` for custom teardown. | MUST NOT inherit from raw `ObservableObject` without disposable lifecycle management. |
+| **[VM-001]** | **Base Class Lifecycle** | Inherit from `ViewModelBase` (`ObservableObject` + `DisposableBag Bag` + `IDisposable`). Override `DisposeCore()` for custom teardown and MUST call `base.DisposeCore()`. | MUST NOT inherit from raw `ObservableObject` without disposable lifecycle management, or override `DisposeCore()` without calling `base.DisposeCore()` (leaks `DisposableBag`). |
 | **[VM-002]** | **Absolute UI Isolation** | Keep ViewModels 100% UI-agnostic. ViewModels communicate via primitives, flat records, and commands. | MUST NOT import `Avalonia.Controls`, `Avalonia.Visual`, or reference `Window` / `Control` instances or raw pixel dimensions in ViewModels. |
 | **[VM-003]** | **Mandatory Constructor DI** | Declare all required dependencies as non-nullable constructor parameters (`dep ?? throw new ArgumentNullException()`). | MUST NOT declare nullable required parameters (`dep = null`) or default mock fallbacks to take shortcuts in tests. |
 | **[VM-004]** | **Service Locator Prohibition** | Inject domain, application, or presentation dependencies explicitly. | MUST NOT inject `IServiceProvider`, `App.Services`, or call `sp.GetRequiredService<T>()` inside a ViewModel. |
@@ -23,7 +23,7 @@ Any file governed by this specification MUST include this header comment on line
 | **[VM-006]** | **CQRS Read Projections** | Populate UI collections and lists via dedicated query services returning flat, immutable DTO snapshots. | MUST NOT query write-side domain aggregate repositories or mutate domain aggregate entities directly within ViewModels. |
 | **[VM-007]** | **Time Virtualization** | Inject `TimeProvider` or `IDateTimeProvider` for all timestamps, delays, or interval clocks. | MUST NOT invoke `DateTime.UtcNow`, `DateTime.Now`, or unvirtualized `Task.Delay(N)` in ViewModels. |
 | **[VM-008]** | **Reactive Stream Anchoring** | Author reactive pipelines according to [`R3.spec.md`](./R3.spec.md) and anchor all subscriptions via `.AddTo(ref Bag)` ([R3-005]). | MUST NOT create unanchored observable subscriptions or pass `Bag` by value. |
-| **[VM-009]** | **Child ViewModel Factories** | Instantiate dynamic child ViewModels (e.g. list items, dialogs) via injected factory delegates (`Func<TChildViewModel>`). | MUST NOT pass ambient `IServiceProvider` to child ViewModels or instantiate children via `new` with transitive parent dependencies. |
+| **[VM-009]** | **Child ViewModel Factories** | Instantiate dynamic child ViewModels that carry DI dependencies via injected factory delegates (`Func<TChildViewModel>`). Pure zero-DI row/item presentation wrappers (e.g. `ChatMessageViewModel`, `FileTransferItemViewModel`) MAY be constructed via `new`. | MUST NOT pass ambient `IServiceProvider` to child ViewModels or instantiate children via `new` with transitive parent DI dependencies. |
 | **[VM-010]** | **State-Based Testing** | Unit tests MUST assert observable public state, collection contents, and domain outcomes. | MUST NOT assert internal mock call counts (`Received(1)`, `Verify()`) or method call sequences. |
 | **[VM-011]** | **Zero-Value Test Elimination** | Delete or refuse to write brittle mock verification tests, compiler property tests, `Task.Delay` tests, and container count assertions. | MUST NOT commit tests that verify framework mechanics instead of system requirements. |
 | **[VM-012]** | **Test Runner Separation** | Execute 90%+ of ViewModel tests as standard in-memory tests (`[Test]` in NUnit / `[Fact]` in xUnit). Reserve headless tests (`[AvaloniaTest]` / `[AvaloniaFact]`) strictly for UI/dispatcher integration. | MUST NOT run headless UI tests for pure in-memory state transition and command logic. |
@@ -31,9 +31,10 @@ Any file governed by this specification MUST include this header comment on line
 | **[VM-014]** | **Dialog & Confirmation Ingress** | Route all user confirmations, modal dialogs, and platform pickers through the application's injected dialog service abstraction, awaited as a `Task<TResult>`. | MUST NOT instantiate windows or dialog controls directly, invoke platform display APIs, reference visual roots, or expose view-assigned callback delegates for dialog display in ViewModels. |
 | **[VM-015]** | **Computed Properties vs. Converters** | Expose UI state transformations (e.g. `HasErrors`, `FormattedCount`, `IsActionVisible`) as computed ViewModel properties or R3 projections. | MUST NOT create single-use `IValueConverter` classes for simple boolean or formatting transformations that can be tested in pure C#. |
 | **[VM-016]** | **Form Validation (`INotifyDataErrorInfo`)** | Implement input form validation by inheriting from CommunityToolkit’s `ObservableValidator` and applying standard validation attributes (`[Required]`, `[MinLength]`). | MUST NOT hand-roll ad-hoc boolean error flags when Avalonia natively renders validation rings and tooltips for `INotifyDataErrorInfo`. |
-| **[VM-017]** | **UI State Service Consumption** | Consume shared presentation state via injected UI State Services ([`UiStateService.spec.md`](./UiStateService.spec.md)). ViewModels MUST marshal service notifications onto the UI thread (`.ObserveOnUI()`) before assigning to UI-bound properties, and MUST mutate state via semantic service methods. | MUST NOT reference other ViewModels directly to share state, mutate service collections directly, or omit UI thread marshaling when consuming free-threaded state service streams. |
+| **[VM-017]** | **UI State Service Consumption** | Consume shared presentation state via injected UI State Services ([`UiStateService.spec.md`](./UiStateService.spec.md)). ViewModels MUST marshal service notifications onto the UI thread (`.ObserveOnCurrentSynchronizationContext()`) before assigning to UI-bound properties, and MUST mutate state via semantic service methods. | MUST NOT reference other ViewModels directly to share state, mutate service collections or `[ObservableProperty]` fields on shared state-service models directly ([UISS-011]), or omit UI thread marshaling when consuming free-threaded state service streams. |
 | **[VM-018]** | **Compiled Bindings & Source Generator Contracts** | Adhere strictly to CommunityToolkit source generator conventions (`_field` -> `Property`, `MethodAsync` -> `MethodCommand`). Specify explicit `x:DataType` scopes on Views and `DataTemplate` boundaries. | MUST NOT omit `x:DataType` in Views or templates, rely on reflection-based binding resolution, or declare manual wrapper properties/commands that collide with source-generated members. |
 | **[VM-019]** | **Collection View Synchronization & Event Dispatching** | Synchronize collections via `ISynchronizedView.ToNotifyCollectionChanged(...)`, conditionally passing `SynchronizationContextCollectionEventDispatcher.Current` only when `SynchronizationContext.Current != null`. Dispose views and collections via `Bag.Add(...)` and dispose projected item ViewModels via `view.ObserveRemove()`. | MUST NOT access `SynchronizationContextCollectionEventDispatcher.Current` unconditionally without checking `SynchronizationContext.Current != null` (throws `TypeInitializationException` in test runners), or fail to anchor `ISynchronizedView` and collection to `Bag`. |
+| **[VM-020]** | **Root vs. Scoped DI Lifetime Boundary** | Root-resolved ViewModels (Shell, Sidebars, Inspector, Modal Dialogs) MUST consume shared state via UI State Services (`[VM-017]`) or route scoped queries/mutations through a dedicated stateless action service (`IInspectorActionService`, `IPeerProfileActionService`). | MUST NOT inject Scoped services (e.g. `IPeerProfileQueryService`, `DbContext`) or `IServiceScopeFactory` directly into root-resolved ViewModels (breaks `ValidateScopes` and `DesktopArchitectureBoundaryTests`). |
 
 ---
 
@@ -258,6 +259,21 @@ _view.ObserveRemove()
 
 Bag.Add(_view);
 Bag.Add(Peers);
+```
+
+### 3.8 Root vs. Scoped DI Lifetime Boundary ([VM-020])
+```csharp
+// ❌ BAD: Root-resolved modal dialog injects a Scoped query service directly
+public sealed partial class GroupCreationDialogViewModel : ViewModelBase
+{
+    public GroupCreationDialogViewModel(IPeerProfileQueryService scopedProfiles) { ... } // VIOLATION: ValidateScopes failure!
+}
+
+// ✅ GOOD: Reuse already-enriched UI State Service (or route scoped work via an action service)
+public sealed partial class GroupCreationDialogViewModel : ViewModelBase
+{
+    public GroupCreationDialogViewModel(IConversationStateService conversationStateService) { ... }
+}
 ```
 
 ---

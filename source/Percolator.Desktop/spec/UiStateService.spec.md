@@ -25,6 +25,7 @@ Any file governed by this specification MUST include this header comment on line
 | **[UISS-008]** | **Non-Blocking Background Delegation** | Delegate heavy compute, IO, socket orchestration, or network retries to injected background workers or application workflows. | MUST NOT perform synchronous blocking IO, execute long-running loops, or invoke `.Result` / `.Wait()` inside UI state services. |
 | **[UISS-009]** | **Deterministic Disposal & Subject Completion** | Implement `IDisposable`. Teardown MUST dispose subscriptions via `DisposableBag`, call `OnCompleted()` on all owned subjects, and dispose subjects safely. | MUST NOT leave background subscriptions unanchored or dispose subjects without completing them, stranding downstream reactive pipelines. |
 | **[UISS-010]** | **Pure In-Memory Testability** | Author 100% of state service unit tests using standard in-memory test runners (`[Test]` / `[Fact]`) with concurrency, fake timers, and domain primitives. | MUST NOT require headless UI test runners (`[AvaloniaTest]`) or Avalonia platform initialization to test UI state services. |
+| **[UISS-011]** | **Single-Owner Shared Model Mutations** | Perform all enrichment of shared presentation models (profiles, peer/group avatars, unread counts) inside the owning UI State Service's Off-UI Fetch → On-UI Commit loop, optionally backed by a companion singleton asset cache (`IPersonaAvatarCache`, `IGroupAvatarCache`) keyed by `(Id, ContentHash/Revision)` that resets per `[UISS-007]`. | MUST NOT mutate `[ObservableProperty]` fields on shared state-service models from consuming ViewModels (races with `ObservableListDiff.SyncInPlace`, wipes values on reload, and leaves sibling ViewModels stale). |
 
 ---
 
@@ -96,13 +97,13 @@ await OnUiThread.RunAsync(() =>
 
 `OnUiThread.RunAsync` (Common.Threading) executes inline when the caller is already on the UI thread and when no Avalonia desktop lifetime exists, so services remain 100% testable in standard unit-test runners ([UISS-010]) and never reference `Avalonia.*` namespaces directly.
 
-Non-collection reactive streams (`Subject<T>`, `ReactiveProperty<T>.Value` writes) are thread-agnostic by design — R3 subscribers marshal through `.ObserveOnUI()` themselves and may continue to fire on caller threads. The On-UI Commit rule governs state that synchronized views materialize for bound controls: `ObservableList<T>` mutations and `[ObservableProperty]` model writes.
+Non-collection reactive streams (`Subject<T>`, `ReactiveProperty<T>.Value` writes) are thread-agnostic by design — R3 subscribers marshal through `.ObserveOnCurrentSynchronizationContext()` themselves and may continue to fire on caller threads. The On-UI Commit rule governs state that synchronized views materialize for bound controls: `ObservableList<T>` mutations and `[ObservableProperty]` model writes.
 
 Consuming ViewModels remain responsible for marshaling the streams they subscribe to:
 ```csharp
 // ✅ GOOD: ViewModel marshals reactive events to UI thread before updating properties
 stateService.ConnectionSucceeded
-    .ObserveOnUI() // or .ObserveOn(SynchronizationContext.Current)
+    .ObserveOnCurrentSynchronizationContext()
     .Subscribe(model => OnConnectionSucceeded(model))
     .AddTo(ref Bag);
 ```
@@ -214,7 +215,7 @@ public sealed class ShellViewModel : ViewModelBase
     public ShellViewModel(ICurrentPersonaService personaService)
     {
         ActivePersona = personaService.CurrentPersona
-            .ObserveOnUI()
+            .ObserveOnCurrentSynchronizationContext()
             .ToBindableReactiveProperty()
             .AddTo(ref Bag);
     }
@@ -247,6 +248,31 @@ public void Dispose()
 }
 ```
 
+### 3.5 Single-Owner Shared Model Enrichment ([UISS-011])
+
+```csharp
+// ❌ BAD: ViewModel fetches group avatars and patches a shared state-service model directly.
+// Every ConversationStateService reload runs SyncInPlace with wanted.AvatarBytes == null,
+// wiping the patch and leaving ChatViewModel / Inspector stale!
+public sealed class ChatsSidebarViewModel : ViewModelBase
+{
+    private async Task RefreshGroupAvatarsAsync(IReadOnlyList<ConversationSummaryModel> groups)
+    {
+        foreach (var g in groups)
+            g.AvatarBytes = await _actions.GetGroupAvatarBytesAsync(g.ConversationId!.Value);
+    }
+}
+
+// ✅ GOOD: Owning state service fetches off-UI via a hash-keyed singleton cache and commits
+// AvatarBytes + AvatarHash atomically on the UI thread — every ViewModel stays in sync.
+var groupAvatars = new Dictionary<ChannelId, byte[]?>();
+foreach (var g in conversations.Where(c => c.Kind == ConversationChannelKind.Group))
+{
+    groupAvatars[g.ChannelId] = await _groupAvatarCache
+        .GetGroupAvatarAsync(g.ChannelId, g.AvatarHash, ct).ConfigureAwait(false);
+}
+```
+
 ---
 
 ## 4. Common AI Traps & Anti-Patterns
@@ -254,7 +280,8 @@ public void Dispose()
 | Trap | Root Cause | Preventive Rule |
 | :--- | :--- | :--- |
 | **Background Observable-List Mutation** | AI assumes `SynchronizationContextCollectionEventDispatcher` makes mutating `ObservableList<T>` from any thread safe for bound controls. | **[UISS-002]**: Commit every bound `ObservableList<T>` / `[ObservableProperty]` mutation inside `OnUiThread.RunAsync` — the dispatcher posts notifications while the view is already mutated, so controls replay stale deltas. |
-| **Injecting Dispatcher in Service** | AI assumes UI events must be marshaled inside the service before firing `OnNext`. | **[UISS-002]**: Services never import `Avalonia.*` or call `Dispatcher.UIThread` directly — use `OnUiThread` for commits; non-collection streams fire on caller threads and ViewModels marshal with `.ObserveOnUI()`. |
+| **Injecting Dispatcher in Service** | AI assumes UI events must be marshaled inside the service before firing `OnNext`. | **[UISS-002]**: Services never import `Avalonia.*` or call `Dispatcher.UIThread` directly — use `OnUiThread` for commits; non-collection streams fire on caller threads and ViewModels marshal with `.ObserveOnCurrentSynchronizationContext()`. |
+| **ViewModel Patching Shared Models** | AI fetches enrichment data (e.g. group avatars) inside one ViewModel and writes directly to a `ConversationSummaryModel` owned by `ConversationStateService`. | **[UISS-011]**: Enrich shared models exclusively inside the owning State Service (backed by a hash-keyed singleton cache); never patch shared models from a ViewModel. |
 | **Single-VM State Service** | AI extracts ViewModel properties into a "service" to reduce ViewModel line count. | **[UISS-001]**: Reject state services that serve only one ViewModel. |
 | **Exposing Mutable Collections** | AI returns the backing `ObservableList<T>` directly for convenience. | **[UISS-005]**: Expose `ISynchronizedView` or `IReadOnlyList<T>`. |
 | **Lock-Inversion Deadlock** | AI places `_subject.OnNext(...)` inside `lock (_lock)`. | **[UISS-004]**: Always publish reactive events *after* exiting the lock block. |

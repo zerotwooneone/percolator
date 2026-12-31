@@ -23,6 +23,7 @@ Any file governed by this specification MUST include this header comment on line
 | **[STYLE-006]** | **Typography Hierarchy** | Apply text typography using standard WinUI text styles (`Theme="{StaticResource SubtitleTextBlockStyle}"`, `BodyStrongTextBlockStyle`, `CaptionTextBlockStyle`). | MUST NOT set arbitrary ad-hoc combinations of `FontSize`, `FontWeight`, and `LineHeight` directly on individual `TextBlock` instances. |
 | **[STYLE-007]** | **Centralized Geometry Tokens** | Centralize all corner radii in `Common/Styles/Spacing.axaml` (`OverlayCornerRadius`, `CardCornerRadius`, `ControlCornerRadius`) and reference them via `{StaticResource ...}`. | MUST NOT hardcode raw integer corner radii (e.g. `CornerRadius="6"`) in view templates. |
 | **[STYLE-008]** | **Style Class Scoping** | Target styles using scoped class selectors (e.g. `Button.danger`, `TextBox.search`). | MUST NOT write global unclassed element selectors (e.g. `<Style Selector="Button">`) that set broad visual properties like `Padding` or `Margin`, which bleeds into dialogs and chrome. |
+| **[STYLE-009]** | **Template Root Hit-Testing & Direct Theme Brushes** | Bind `Background="{TemplateBinding Background}"` on the root `Panel`/`Border` of any `ControlTemplate` whose `:pointerover` state must span gaps or gutters. Bind FluentAvalonia's variant-aware `*Brush` tokens directly (`{DynamicResource AccentFillColorDefaultBrush}`). | MUST NOT omit `Background="{TemplateBinding Background}"` on a hit-tested template root (leaves gaps hit-test-null, dropping `:pointerover`). MUST NOT store `<DynamicResource x:Key="..." ResourceKey="..." />` as an alias inside a `ResourceDictionary` (Avalonia propagates the raw `DynamicResourceExtension` object into `IBrush` setters → `InvalidCastException`). |
 
 ---
 
@@ -46,6 +47,14 @@ Any file governed by this specification MUST include this header comment on line
    * *Trap*: Writing `<Style Selector="Button"><Setter Property="Padding" Value="16,8" /></Style>` to adjust spacing in a feature view.
    * *Consequence*: This pollutes every button across the entire process, including window title bar buttons, date picker arrows, and flyout dismiss buttons.
    * *Fix*: Always scope styles to a class: `<Style Selector="Button.padded">`.
+6. **The Unbound Template-Root Hit-Test Gap Trap ([STYLE-009])**:
+   * *Trap*: Setting `<Setter Property="Background" Value="Transparent" />` on a `TemplatedControl` while leaving `<Grid>` in its `ControlTemplate` without `Background="{TemplateBinding Background}"`.
+   * *Consequence*: `TemplatedControl` does not hit-test its own `Background`; any gap between template parts drops `:pointerover` mid-transit, making adjacent hover pills unclickable.
+   * *Fix*: Bind `Background="{TemplateBinding Background}"` on the template's root `Panel` or `Border`.
+7. **The `DynamicResource` Dictionary Alias Trap ([STYLE-009])**:
+   * *Trap*: Writing `<DynamicResource x:Key="MyAliasBrush" ResourceKey="AccentFillColorDefaultBrush" />` inside a `ResourceDictionary`.
+   * *Consequence*: Avalonia stores the `DynamicResourceExtension` verbatim and pushes it into `IBrush` setters on theme propagation, throwing `InvalidCastException`.
+   * *Fix*: Reference FluentAvalonia's variant-aware `*Brush` tokens directly at consumption sites.
 
 ---
 
