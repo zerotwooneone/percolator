@@ -163,7 +163,8 @@ is shared by every VM. Groups get the identical pipeline:
   `SyncInPlace` can no longer wipe them. Desired build also passes
   `avatarHash: conv.AvatarHash` into `ConversationSummaryModel`.
 - **Delete `ChatsSidebarViewModel.RefreshGroupAvatarsAsync` + `_groupAvatarFetches`
-  entirely**; drop the `_inspectorActions` dependency if nothing else uses it.
+  entirely** — keep the `_inspectorActions` dependency (Commit 5's Clear History /
+  Leave Group commands use it).
 - Bonus: `ProfileInspectorViewModel` may fast-path `conversation?.AvatarBytes` /
   `conversation?.AvatarHash` in `LoadGroupAsync` before delegating to the action service —
   and `ChatViewModel`'s header pill can read `ConversationSummaryModel.AvatarBytes`
@@ -220,6 +221,56 @@ Fixes from the group/inspector sweep — all verified in this worktree:
 mirrors `PersonaProfileDrawerViewModel` (existing pattern); extracting a shared
 image-scaling service is a separate refactor.
 
+### Commit 5: conversation-row context menus
+
+Symmetrical `MenuFlyout`s on both row types. Direct rows already have a flyout
+(`ChatsSidebarView.axaml:100-106`, "Delete Contact" only) — extend it; group rows have
+none — add the same `Grid.ContextFlyout`.
+
+- **Direct row:** Contact Info · Mute/Unmute · Clear History · ─ · Delete Contact
+- **Group row:** Group Info · Mute/Unmute · Clear History · ─ · Leave Group
+
+New sidebar commands on `ChatsSidebarViewModel`:
+
+- `OpenConversationInspectorCommand(row)` — **select-then-open ordering is load-bearing**:
+  `ProfileInspectorViewModel` closes the panel whenever `SelectedConversationId` changes
+  (`ProfileInspectorViewModel.cs:144-152`). Right-clicking an *unselected* row must
+  `_navigationService.SelectConversation(row.ConversationId.Value)` **first** (the
+  close-subscriber fires while `IsInspectorOpen` is still false → no-op), then
+  `_navigationService.OpenInspector(target)`. Reversed order opens-then-instantly-closes.
+  Targets: direct → `new InspectorTarget(DirectPeer, row.PeerOrGroupId)`; group →
+  `new InspectorTarget(Group, new PublicIdentityId(row.ConversationId.Value))` (synthetic
+  key pattern, same as inspector tests).
+- `ToggleConversationMuteCommand(row)` — `IsMuted ? SetMuteAsync(Off) : SetMuteAsync(Always)`
+  via `IConversationMuteStateService`. Rendered as two `MenuItem`s —
+  "Mute Notifications" `IsVisible="{Binding !IsMuted}"`, "Unmute Notifications"
+  `IsVisible="{Binding IsMuted}"` — no converter needed.
+- `ClearConversationHistoryCommand(row)` — confirm dialog (same copy pattern as the
+  inspector's `ClearHistoryAsync`) → `_inspectorActions.ClearChannelHistoryAsync(
+  persona.IdentityId, row.ConversationId.Value, ct)` — works for both kinds, no admin
+  check (clears the local view only).
+- `LeaveGroupCommand(row)` — confirm dialog →
+  `_inspectorActions.EvictGroupMemberAsync(channelId, persona.IdentityId,
+  persona.IdentityId, ct)` — self-evict, mirroring `LeaveGroupAsync` at
+  `ProfileInspectorViewModel.cs:816`.
+
+**Mute reactivity ([UISS-011] enrichment):**
+
+- `ConversationSummaryModel` gains `bool IsMuted` — enriched in
+  `ConversationStateService.FetchConversationsAsync` via
+  `IConversationMuteStateService.IsMutedAsync` (same canonical pass as avatars);
+  `SyncInPlace` copies the field.
+- `IConversationMuteStateService` gains a Desktop-internal
+  `Observable<ConversationMuteChanged>` (`record (PublicIdentityId OwnerId, ChannelId
+  ChannelId, ConversationMuteState State)`) raised inside `SetMuteAsync` — both the
+  inspector combo and the sidebar toggle funnel through it, so no caller-side patching.
+  `ConversationStateService` subscribes and flips `IsMuted` in place on the matching
+  model — menu labels stay true regardless of which surface toggled.
+
+---
+
+## Test plan
+
 | Layer | Coverage |
 |---|---|
 | `GroupLifecycleServiceTests` | every committed mutation publishes `GroupStateChangedApplicationEvent` with the right `MutationKind` (`RecordingEventPublisher`); no-op rename publishes nothing; evict still publishes `GroupMemberRemovedApplicationEvent`; already-pending invite skips publish |
@@ -227,6 +278,8 @@ image-scaling service is a separate refactor.
 | `ConversationStateService` tests | event → reload; group rows carry `AvatarBytes` + `AvatarHash` post-reload |
 | `SqlConversationListQueryServiceTests` | `AvatarHash` populated for groups, null for directs, changes across avatar mutations |
 | Inspector VM tests | event → `LoadGroupAsync` reload; invite candidates carry enriched name + avatar bytes; blocked/pending contacts filtered out; `ShowInviteEmptyState` toggles; `OpenMemberInspector` no-ops on own identity; `IsInvited` true for `MembershipState.Invited` rows |
+| `ChatsSidebarViewModel` tests | `OpenConversationInspector` selects before opening (assert `SelectConversation` observed before `OpenInspector` on the nav double); mute toggle writes `Always`/`Off`; `ClearConversationHistory` + `LeaveGroup` confirm-dialog paths; mute-changed observable flips `IsMuted` on the live model |
+| `ConversationMuteStateService` tests | `SetMuteAsync` raises `ConversationMuteChanged` on the observable |
 
 ## Edge cases
 
@@ -238,6 +291,10 @@ image-scaling service is a separate refactor.
   refetch — reactive end to end.
 - Shared group across two local personas → channel-membership check still reloads.
 - Blob fetch failure → hash not recorded → retries on next reload only.
+- Right-click "Contact Info" on an unselected row → select-first ordering prevents the
+  selection-changed close-subscriber from tearing down the panel that just opened.
+- Inspector-initiated mute → `ConversationMuteChanged` → sidebar `IsMuted` flips without
+  a full reload (and vice versa).
 
 ## Deliberately out of scope
 
