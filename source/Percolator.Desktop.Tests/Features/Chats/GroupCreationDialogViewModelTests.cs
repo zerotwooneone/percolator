@@ -170,6 +170,42 @@ public sealed class GroupCreationDialogViewModelTests
     }
 
     [Test]
+    public async Task LoadAsync_DuplicatePeerRows_DoesNotThrowAndPrefersAvatar()
+    {
+        // Same peer can surface twice — e.g. a pending-outbound row alongside the
+        // active conversation, or per-relay entries. Dedup must not throw.
+        var avatar = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        _conversationStateService.BackingList.Add(new ConversationSummaryModel(
+            conversationId: null,
+            peerOrGroupId: _contactId,
+            displayName: "Bob (pending)",
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
+            relayId: _relayId,
+            lastMessageSnippet: string.Empty,
+            lastActivityUtc: DateTimeOffset.UtcNow,
+            isPendingOutbound: true,
+            deliveryStatus: ConversationDeliveryStatus.Pending));
+        _conversationStateService.BackingList.Add(new ConversationSummaryModel(
+            conversationId: ChannelId.New(),
+            peerOrGroupId: _contactId,
+            displayName: "Bob",
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
+            relayId: _relayId,
+            lastMessageSnippet: string.Empty,
+            lastActivityUtc: DateTimeOffset.UtcNow,
+            avatarBytes: avatar));
+
+        using var vm = CreateViewModel();
+        var act = () => vm.LoadAsync(_dialogContextMock.Object.Data);
+        await act.Should().NotThrowAsync();
+
+        var contact = vm.Contacts.Should().ContainSingle().Subject;
+        contact.AvatarBytes.Should().BeSameAs(avatar, "the avatar-bearing row wins the dedup");
+    }
+
+    [Test]
     public async Task CanCreate_ValidatesRequiredFields()
     {
         using var vm = CreateViewModel();

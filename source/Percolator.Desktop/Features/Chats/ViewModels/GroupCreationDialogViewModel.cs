@@ -171,7 +171,10 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         // no per-contact profile/avatar queries needed here.
         var enrichedByPeer = _conversationStateService.Conversations
             .Where(c => c.Kind == ConversationChannelKind.Direct)
-            .ToDictionary(c => c.PeerOrGroupId);
+            .GroupBy(c => c.PeerOrGroupId)
+            // A peer can appear twice (per-relay rows or pending-outbound + active);
+            // prefer the row carrying an avatar, then any row.
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(c => c.AvatarBytes != null).First());
 
         foreach (var existing in Contacts)
         {
