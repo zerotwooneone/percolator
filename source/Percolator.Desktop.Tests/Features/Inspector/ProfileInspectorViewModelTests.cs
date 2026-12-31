@@ -31,6 +31,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
 using R3;
@@ -288,6 +289,80 @@ public sealed class ProfileInspectorViewModelTests
         vm.Group.Members.Single(m => m.MemberId == _personaId).CanEvict.Should().BeFalse(
             "admin cannot evict themselves via the evict button");
         vm.TitleDraft.Should().Be("Team");
+    }
+
+    [Test]
+    public async Task LoadInviteCandidates_FiltersToActiveContactsAndEnrichesAvatars()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var memberId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(memberId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var activePeer = PublicIdentityId.New();
+        var pendingPeer = PublicIdentityId.New();
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            ChannelId.New(), activePeer, "Bob", ConversationChannelKind.Direct,
+            ConversationRouteType.Relayed, relayId: null, lastMessageSnippet: "",
+            lastActivityUtc: DateTimeOffset.UtcNow, avatarBytes: png));
+        _peerContactQueryMock
+            .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PeerContactSummaryReadModel>
+            {
+                new(activePeer, "Bob", PeerTrustLevel.Tofu, ContactState.Active,
+                    DateTimeOffset.UtcNow, false),
+                new(memberId, "Carol", PeerTrustLevel.Tofu, ContactState.Active,
+                    DateTimeOffset.UtcNow, false),
+                new(pendingPeer, "Dave", PeerTrustLevel.Untrusted, ContactState.PendingApproval,
+                    DateTimeOffset.UtcNow, false),
+            });
+
+        await vm.LoadInviteCandidatesCommand.ExecuteAsync(null);
+
+        var candidate = vm.InviteCandidates.Should().ContainSingle().Subject;
+        candidate.PeerId.Should().Be(activePeer,
+            "members and non-Active contacts are excluded from the invite flyout");
+        candidate.AvatarBytes.Should().BeSameAs(png,
+            "candidates surface the canonical conversation avatar");
+        vm.ShowInviteEmptyState.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task LoadInviteCandidates_WhenNoEligibleContacts_ShowsEmptyState()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+        _peerContactQueryMock
+            .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PeerContactSummaryReadModel>
+            {
+                new(PublicIdentityId.New(), "Dave", PeerTrustLevel.Untrusted, ContactState.PendingApproval,
+                    DateTimeOffset.UtcNow, false),
+            });
+
+        await vm.LoadInviteCandidatesCommand.ExecuteAsync(null);
+
+        vm.InviteCandidates.Should().BeEmpty();
+        vm.ShowInviteEmptyState.Should().BeTrue();
     }
 
     [Test]

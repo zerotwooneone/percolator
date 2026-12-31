@@ -101,4 +101,7 @@ public sealed record RelayInspectorModel
 }
 
 /// <summary>An uninvited contact offered in the group-invite flyout.</summary>
-public sealed record PeerInviteCandidateModel(PublicIdentityId PeerId, string DisplayName);
+public sealed record PeerInviteCandidateModel(
+    PublicIdentityId PeerId,
+    string DisplayName,
+    byte[]? AvatarBytes);

@@ -28,6 +28,7 @@ using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk.Events;
 using R3;
@@ -95,6 +96,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
     [ObservableProperty]
     private ObservableCollection<PeerInviteCandidateModel> _inviteCandidates = new();
+
+    [ObservableProperty]
+    private bool _showInviteEmptyState;
 
     public ProfileInspectorViewModel(
         IShellNavigationStateService navigation,
@@ -800,10 +804,18 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         var contacts = await _peerContactQuery.GetContactSummariesAsync(persona.IdentityId, ct).ConfigureAwait(true);
         var memberIds = Group.Members.Select(m => m.MemberId).ToHashSet();
+        var avatarByPeer = _conversations.Conversations
+            .Where(c => c.Kind == ConversationChannelKind.Direct)
+            .GroupBy(c => c.PeerOrGroupId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(c => c.AvatarBytes).FirstOrDefault(a => a is { Length: > 0 }));
         InviteCandidates = new ObservableCollection<PeerInviteCandidateModel>(
             contacts
-                .Where(c => !memberIds.Contains(c.IdentityId))
-                .Select(c => new PeerInviteCandidateModel(c.IdentityId, c.DisplayName)));
+                .Where(c => c.State == ContactState.Active && !memberIds.Contains(c.IdentityId))
+                .Select(c => new PeerInviteCandidateModel(
+                    c.IdentityId, c.DisplayName, avatarByPeer.GetValueOrDefault(c.IdentityId))));
+        ShowInviteEmptyState = InviteCandidates.Count == 0;
     }
 
     [RelayCommand]

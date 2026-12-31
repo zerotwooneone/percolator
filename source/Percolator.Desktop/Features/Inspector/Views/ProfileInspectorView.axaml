@@ -257,18 +257,34 @@
                                         IsVisible="{Binding Group.IsLocalPersonaAdmin}">
                                     <Button.Flyout>
                                         <Flyout>
-                                            <ListBox ItemsSource="{Binding InviteCandidates}"
-                                                     MaxHeight="240">
-                                                <ListBox.ItemTemplate>
-                                                    <DataTemplate x:DataType="m:PeerInviteCandidateModel">
-                                                        <Button Command="{Binding $parent[ListBox].((vm:ProfileInspectorViewModel)DataContext).InviteMemberCommand}"
-                                                                CommandParameter="{Binding}"
-                                                                HorizontalAlignment="Stretch">
-                                                            <TextBlock Text="{Binding DisplayName}" />
-                                                        </Button>
-                                                    </DataTemplate>
-                                                </ListBox.ItemTemplate>
-                                            </ListBox>
+                                            <StackPanel>
+                                                <TextBlock Text="No contacts available to invite"
+                                                           IsVisible="{Binding ShowInviteEmptyState}"
+                                                           Opacity="0.6"
+                                                           Margin="8" />
+                                                <ListBox ItemsSource="{Binding InviteCandidates}"
+                                                         MaxHeight="240">
+                                                    <ListBox.ItemTemplate>
+                                                        <DataTemplate x:DataType="m:PeerInviteCandidateModel">
+                                                            <Button Command="{Binding $parent[ListBox].((vm:ProfileInspectorViewModel)DataContext).InviteMemberCommand}"
+                                                                    CommandParameter="{Binding}"
+                                                                    HorizontalAlignment="Stretch">
+                                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                    <controls:PeerAvatar DisplayName="{Binding DisplayName}"
+                                                                                         IdentityKeyHex="{Binding PeerId.Value}"
+                                                                                         AvatarBytes="{Binding AvatarBytes}"
+                                                                                         AvatarSize="28"
+                                                                                         ShowPresence="False"
+                                                                                         VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                               VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ListBox.ItemTemplate>
+                                                </ListBox>
+                                            </StackPanel>
                                         </Flyout>
                                     </Button.Flyout>
                                 </Button>
