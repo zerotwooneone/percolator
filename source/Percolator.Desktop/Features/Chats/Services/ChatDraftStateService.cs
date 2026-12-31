@@ -60,6 +60,12 @@ public sealed class ChatDraftStateService : IChatDraftStateService
         eventSubscriber.ObserveEvent<PersonaRelayUnlinkedEvent>()
             .Subscribe(evt => ClearDraftsForChannels(evt.OwnerIdentityId, evt.RemovedChannelIds))
             .AddTo(ref _bag);
+
+        // Group removal clears the removed member's draft for that channel — a no-op for
+        // non-local members (drafts are keyed by the local persona), real teardown for us.
+        eventSubscriber.ObserveEvent<GroupMemberRemovedApplicationEvent>()
+            .Subscribe(evt => ClearDraft(evt.MemberId, evt.ChannelId))
+            .AddTo(ref _bag);
     }
 
     private void ClearDraftsForChannels(PublicIdentityId personaId, IReadOnlyList<ChannelId> channelIds)
@@ -81,7 +87,7 @@ public sealed class ChatDraftStateService : IChatDraftStateService
                 return draft;
             }
 
-            return new ChatDraftModel(string.Empty, 0, Array.Empty<string>(), null);
+            return new ChatDraftModel(string.Empty, 0, Array.Empty<string>());
         }
     }
 
@@ -92,7 +98,7 @@ public sealed class ChatDraftStateService : IChatDraftStateService
 
         lock (_lock)
         {
-            if (string.IsNullOrEmpty(draft.Text) && draft.Attachments.Count == 0 && draft.ExpireAfterSeconds == null)
+            if (string.IsNullOrEmpty(draft.Text) && draft.Attachments.Count == 0)
             {
                 _drafts.Remove((personaId, channelId));
             }

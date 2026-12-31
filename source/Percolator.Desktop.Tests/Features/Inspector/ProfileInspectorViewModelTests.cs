@@ -158,6 +158,7 @@ public sealed class ProfileInspectorViewModelTests
         _dialogsMock.Object,
         _windowsMock.Object,
         _filePickerMock.Object,
+        new ImageDownscalerService(),
         _eventBus,
         TimeProvider.System,
         NullLogger<ProfileInspectorViewModel>.Instance);

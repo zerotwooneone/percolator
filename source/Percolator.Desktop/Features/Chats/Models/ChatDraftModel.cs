@@ -6,10 +6,9 @@ using System.Collections.Generic;
 
 /// <summary>
 /// Volatile in-memory draft state preserving unsent composer text, cursor position,
-/// attachments, and expiration timer settings across chat switches.
+/// and attachments across chat switches.
 /// </summary>
 public sealed record ChatDraftModel(
     string Text,
     int CursorPosition,
-    IReadOnlyList<string> Attachments,
-    int? ExpireAfterSeconds);
+    IReadOnlyList<string> Attachments);

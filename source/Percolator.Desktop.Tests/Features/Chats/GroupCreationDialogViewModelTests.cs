@@ -15,6 +15,7 @@ using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.ViewModels;
@@ -99,6 +100,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            new ImageDownscalerService(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
     }
@@ -114,6 +116,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            new ImageDownscalerService(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("dialogContext");
@@ -126,6 +129,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            new ImageDownscalerService(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("contactQueryService");

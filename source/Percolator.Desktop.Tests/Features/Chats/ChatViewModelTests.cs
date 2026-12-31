@@ -422,7 +422,7 @@ public sealed class ChatViewModelTests
     [Test]
     public void Constructor_RestoresVolatileDraft()
     {
-        _draftStateService.SaveDraft(_myPersonaId, _channelId, new ChatDraftModel("Unsent text", 4, new[] { "att.png" }, 300));
+        _draftStateService.SaveDraft(_myPersonaId, _channelId, new ChatDraftModel("Unsent text", 4, new[] { "att.png" }));
 
         using var vm = CreateViewModel();
 

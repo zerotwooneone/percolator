@@ -328,6 +328,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         // DESK-12: key rotation / verification events refresh the amber banner live.
         eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
                 if (_remotePeerId == evt.PeerId)
@@ -337,6 +338,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
         eventSubscriber.ObserveEvent<PeerVerificationChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
                 if (_remotePeerId == evt.PeerId)
@@ -348,6 +350,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         // A3: peer-applied disappearing-timer changes refresh the header indicator live.
         eventSubscriber.ObserveEvent<ChannelDisappearingTimerChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 if (evt.ChannelId == _channelId)
@@ -359,6 +362,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         // A2: local marks and peer receipt applications refresh the transcript snapshot.
         eventSubscriber.ObserveEvent<ChannelMessagesReadEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 if (evt.ChannelId == _channelId)

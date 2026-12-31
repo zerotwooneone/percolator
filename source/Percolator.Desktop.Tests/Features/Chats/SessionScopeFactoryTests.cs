@@ -192,6 +192,37 @@ public sealed class SessionScopeFactoryTests
     }
 
     [Test]
+    public async Task GroupMemberRemoved_ForActivePersona_EvictsChatScope()
+    {
+        var channelId = ChannelId.New();
+        var vm1 = _factory.GetOrCreateChatViewModel(channelId);
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupMemberRemovedApplicationEvent(
+            channelId,
+            _personaServiceMock.Object.CurrentPersona!.IdentityId,
+            new EpochNumber(2),
+            DateTimeOffset.UtcNow));
+
+        _factory.GetOrCreateChatViewModel(channelId).Should().NotBeSameAs(vm1);
+    }
+
+    [Test]
+    public async Task GroupMemberRemoved_ForOtherMember_KeepsChatScope()
+    {
+        var channelId = ChannelId.New();
+        var vm1 = _factory.GetOrCreateChatViewModel(channelId);
+
+        // A different member's eviction must not tear down our live chat session.
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupMemberRemovedApplicationEvent(
+            channelId,
+            PublicIdentityId.New(),
+            new EpochNumber(2),
+            DateTimeOffset.UtcNow));
+
+        _factory.GetOrCreateChatViewModel(channelId).Should().BeSameAs(vm1);
+    }
+
+    [Test]
     public async Task ChannelPayloadAppendedEvent_TriggersMessageReloadOnCachedViewModel()
     {
         var channelId = ChannelId.New();

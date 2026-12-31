@@ -22,6 +22,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IFilePickerService _filePickerService;
+    private readonly IImageDownscalerService _imageDownscaler;
     private readonly IDialogService _dialogService;
     private readonly IToastService _toastService;
     private readonly ILogger<PersonaProfileDrawerViewModel> _logger;
@@ -30,6 +31,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IPersonaDirectory personaDirectory,
         IFilePickerService filePickerService,
+        IImageDownscalerService imageDownscaler,
         IDialogService dialogService,
         IToastService toastService,
         IIdenticonGenerator identicons,
@@ -38,6 +40,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
+        _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         ArgumentNullException.ThrowIfNull(identicons);
@@ -94,7 +97,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
             return;
         }
 
-        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        var png = await _imageDownscaler.LoadDownscaledPngAsync(paths[0], ct).ConfigureAwait(true);
         if (png is null)
         {
             await _dialogService.ShowAsync(new DialogRequest(
@@ -152,38 +155,4 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
 
     private bool CanSaveProfile() => !IsSaving && !HasErrors;
 
-    private static byte[]? LoadDownscaledPngBytes(string path)
-    {
-        try
-        {
-            using var source = new Avalonia.Media.Imaging.Bitmap(path);
-            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
-            var bitmap = source;
-            Avalonia.Media.Imaging.Bitmap? scaled = null;
-            if (largest > 256)
-            {
-                var ratio = 256.0 / largest;
-                scaled = source.CreateScaledBitmap(
-                    new Avalonia.PixelSize(
-                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
-                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
-                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
-                bitmap = scaled;
-            }
-
-            using (scaled)
-            using (var ms = new MemoryStream())
-            {
-                bitmap.Save(ms);
-                var bytes = ms.ToArray();
-                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
-                    ? bytes
-                    : null;
-            }
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }

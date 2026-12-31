@@ -47,7 +47,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _relayQuery.Object,
             _relayDirectory.Object,
             _dialogService.Object,
-            _filePicker.Object);
+            _filePicker.Object,
+            new ImageDownscalerService());
 
         vm.Title.Should().Be("Create Persona");
         vm.PrimaryText.Should().Be("Create Persona");
@@ -81,7 +82,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _relayQuery.Object,
             _relayDirectory.Object,
             _dialogService.Object,
-            _filePicker.Object);
+            _filePicker.Object,
+            new ImageDownscalerService());
 
         // Await background relay load
         await vm.LoadRelaysAsync(personaId);
@@ -129,7 +131,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _relayQuery.Object,
             _relayDirectory.Object,
             _dialogService.Object,
-            _filePicker.Object);
+            _filePicker.Object,
+            new ImageDownscalerService());
 
         await vm.LoadRelaysAsync(personaId);
 
@@ -196,7 +199,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _relayQuery.Object,
             _relayDirectory.Object,
             _dialogService.Object,
-            _filePicker.Object);
+            _filePicker.Object,
+            new ImageDownscalerService());
 
         await vm.LoadRelaysAsync(personaId);
 
@@ -251,7 +255,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _relayQuery.Object,
             _relayDirectory.Object,
             _dialogService.Object,
-            _filePicker.Object);
+            _filePicker.Object,
+            new ImageDownscalerService());
 
         await vm.LoadRelaysAsync(personaId);
         vm.ConnectedRelays[0].IsEnabled = true;
