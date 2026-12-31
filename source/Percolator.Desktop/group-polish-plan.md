@@ -117,7 +117,11 @@ Direct avatars are already owned by `ConversationStateService` + `IPersonaAvatar
 is shared by every VM. Groups get the identical pipeline:
 
 - **New `IGroupAvatarCache` + `GroupAvatarCache`** in `Percolator.Desktop/Common/Services`
-  (singleton, mirrors `IPersonaAvatarCache`):
+  (singleton, mirrors `IPersonaAvatarCache`). **It must resolve scoped services
+  (`IGroupProfileQueryService`, `IGroupAvatarReferenceSerializer`, `IBlobStorageService`)
+  through injected `IServiceScopeFactory` per call** — exactly like
+  `PersonaAvatarCache.GetPeerAvatarCoreAsync` (`PersonaAvatarCache.cs:43-44`); injecting
+  scoped services into the singleton ctor is the [VM-020] trap.
   ```csharp
   Task<byte[]?> GetAvatarAsync(ChannelId channelId, string? avatarHashHint = null, CancellationToken ct = default);
   ```
@@ -160,8 +164,10 @@ is shared by every VM. Groups get the identical pipeline:
   and seeds `avatarByPeer` with the existing synthetic key
   `new PublicIdentityId(conv.ChannelId.Value)` — the desired-list builder's
   `avatarByPeer.GetValueOrDefault(peerId)` then yields real bytes for groups, and
-  `SyncInPlace` can no longer wipe them. Desired build also passes
-  `avatarHash: conv.AvatarHash` into `ConversationSummaryModel`.
+  `SyncInPlace` can no longer wipe them. `ConversationSummaryModel` gains a settable
+  `string? AvatarHash`: the desired build assigns `conv.AvatarHash`, and **`SyncInPlace`
+  must copy `wanted.AvatarHash → existing.AvatarHash`** alongside the other fields it
+  already syncs.
 - **Delete `ChatsSidebarViewModel.RefreshGroupAvatarsAsync` + `_groupAvatarFetches`
   entirely** — keep the `_inspectorActions` dependency (Commit 5's Clear History /
   Leave Group commands use it).
@@ -246,8 +252,9 @@ New sidebar commands on `ChatsSidebarViewModel`:
   close-subscriber fires while `IsInspectorOpen` is still false → no-op), then
   `_navigationService.OpenInspector(target)`. Reversed order opens-then-instantly-closes.
   Targets: direct → `new InspectorTarget(DirectPeer, row.PeerOrGroupId)`; group →
-  `new InspectorTarget(Group, new PublicIdentityId(row.ConversationId.Value))` (synthetic
-  key pattern, same as inspector tests).
+  `new InspectorTarget(Group, new PublicIdentityId(channelId.Value))` where `channelId`
+  is the guarded `ChannelId` (`row.ConversationId` is `ChannelId?`; synthetic key
+  pattern, same as inspector tests).
 - `ToggleConversationMuteCommand(row)` — `IsMuted ? SetMuteAsync(Off) : SetMuteAsync(Always)`
   via `IConversationMuteStateService`. Rendered as two `MenuItem`s —
   "Mute Notifications" `IsVisible="{Binding !IsMuted}"`, "Unmute Notifications"
@@ -268,8 +275,10 @@ New sidebar commands on `ChatsSidebarViewModel`:
   `IConversationMuteStateService.IsMutedAsync` (same canonical pass as avatars);
   `SyncInPlace` copies the field.
 - `IConversationMuteStateService` gains a Desktop-internal
-  `Observable<ConversationMuteChanged>` (`record (PublicIdentityId OwnerId, ChannelId
-  ChannelId, ConversationMuteState State)`) raised inside `SetMuteAsync` — both the
+  `Observable<ConversationMuteChanged>` — `ConversationMuteChanged` is a new
+  `record (PublicIdentityId OwnerId, ChannelId ChannelId, ConversationMuteState State)`
+  in `Percolator.Desktop/Common/Services`, raised inside `SetMuteAsync` via a private
+  `Subject<>` — both the
   inspector combo and the sidebar toggle funnel through it, so no caller-side patching.
   `ConversationStateService` subscribes and flips `IsMuted` in place on the matching
   model — **marshaled via `OnUiThread.Post`/`OnUiThread.RunAsync` under `_lock` per
@@ -293,9 +302,11 @@ Mechanical fixes from the spec-deviation sweep — all verified in this worktree
     consistency with the R3-011 rule (L175/L199 already comply).
 - **`IImageDownscalerService`** in `Common/Services` — one shared
   `Task<byte[]?> DownscaleToPngAsync(string path, CancellationToken)` implementing the
-  ≤256px / ≤512 KiB contract; replaces **four** copy-pasted `LoadDownscaledPngBytes`
-  (`GroupCreationDialogViewModel`, `ProfileInspectorViewModel`,
-  `PersonaProfileDrawerViewModel`, `CreatePersonaDialogViewModel`). Fixes the [VM-002]
+  ≤256px / ≤512 KiB contract (port the existing `LoadDownscaledPngBytes` body verbatim);
+  stateless → registered singleton on the **root** container (not the session
+  collection), injected into the four call sites `GroupCreationDialogViewModel`,
+  `ProfileInspectorViewModel`, `PersonaProfileDrawerViewModel`,
+  `CreatePersonaDialogViewModel` (delete the private methods). Fixes the [VM-002]
   `Avalonia.Media.Imaging.Bitmap`-in-VM violation and the drift risk.
 - **Group leave/eviction session leaks ([UISS-007])** — `SessionScopeFactory` and
   `ChatDraftStateService` subscribe to `PeerContactDeletedEvent` +
@@ -324,11 +335,15 @@ receive, and mark-read — just to compute `latestByChannel` + `unreadCountByCha
 in memory. O(all messages) CPU/GC per UI refresh.
 
 - Unread counts → SQL `GROUP BY ChannelId` `SELECT ChannelId, COUNT(*)`.
-- Latest-per-channel → keep the `COALESCE(ReceivedAtUnixMs, TimestampUnixMs) DESC, Id
-  DESC` ordering; either a `ROW_NUMBER() OVER (PARTITION BY ChannelId)` window function
-  or a per-channel correlated `OrderByDescending(...).FirstOrDefaultAsync()` (indexed
-  seek, O(channels) rows). Implementation chooses whichever EF/SQLite translates
-  cleanly — **acceptance criterion: no full-entity materialization; rows returned are
+- Latest-per-channel → **use a per-channel correlated query, not a window function**:
+  for each `channelId` in the user's channel list,
+  `db.ChatMessages.AsNoTracking().Where(m => m.ChannelId == channelId && unexpired)
+   .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
+   .ThenByDescending(m => m.Id).FirstOrDefaultAsync(ct)` — O(channels) indexed seeks,
+  guaranteed EF translation, zero ordering-semantics risk. (A `ROW_NUMBER()` window
+  function is a valid optimization but only if EF/SQLite translates it — don't try it
+  first.)
+- **Acceptance criterion: no full-entity materialization; rows returned are
   O(channels + latest-only)**, identical ordering semantics.
 
 ---
