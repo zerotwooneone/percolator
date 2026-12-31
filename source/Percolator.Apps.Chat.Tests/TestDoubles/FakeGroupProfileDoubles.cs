@@ -2,6 +2,7 @@ using System.Text;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
 
 namespace Percolator.Apps.Chat.Tests.TestDoubles;
@@ -81,17 +82,17 @@ public sealed class FakeGroupAvatarReferenceSerializer : IGroupAvatarReferenceSe
 /// </summary>
 public sealed class FakeChannelRelayResolver : IChannelRelayResolver
 {
-    private readonly Dictionary<ChannelId, Uri> _registrations = [];
+    private readonly Dictionary<ChannelId, RelayEndpoint> _registrations = [];
 
-    public IReadOnlyDictionary<ChannelId, Uri> Registrations => _registrations;
+    public IReadOnlyDictionary<ChannelId, RelayEndpoint> Registrations => _registrations;
 
-    public void RegisterRelayForChannel(ChannelId channelId, Uri relayUri)
+    public void RegisterRelayForChannel(ChannelId channelId, RelayEndpoint relayEndpoint)
     {
-        _registrations[channelId] = relayUri;
+        _registrations[channelId] = relayEndpoint;
     }
 
-    public ValueTask<Uri?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default)
+    public ValueTask<RelayEndpoint?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default)
     {
-        return ValueTask.FromResult(_registrations.TryGetValue(channelId, out var uri) ? uri : (Uri?)null);
+        return ValueTask.FromResult(_registrations.TryGetValue(channelId, out var endpoint) ? endpoint : (RelayEndpoint?)null);
     }
 }

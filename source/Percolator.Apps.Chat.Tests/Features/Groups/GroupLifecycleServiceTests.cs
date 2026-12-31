@@ -1172,7 +1172,7 @@ public sealed class GroupLifecycleServiceTests
         var channelId = result.Value!;
 
         _blobStorage.UploadRequests.Should().ContainSingle();
-        _channelRelayResolver.Registrations[channelId].Should().Be(_relayEndpoint.ToUri());
+        _channelRelayResolver.Registrations[channelId].Should().Be(_relayEndpoint);
 
         var request = _relayClient.CreateRequests.Should().ContainSingle().Subject;
         request.EncryptedAvatar.Should().NotBeNull();
