@@ -267,6 +267,61 @@ New sidebar commands on `ChatsSidebarViewModel`:
   `ConversationStateService` subscribes and flips `IsMuted` in place on the matching
   model — menu labels stay true regardless of which surface toggled.
 
+### Commit 6: thread-safety + session-leak sweep
+
+Mechanical fixes from the spec-deviation sweep — all verified in this worktree:
+
+- **Unmarshaled subscriptions ([VM-017]/[R3-011])** — add
+  `.ObserveOnCurrentSynchronizationContext()` to:
+  - `ChatViewModel.cs:330,339,350,361` (`PeerIdentityKeyChangedEvent`,
+    `PeerVerificationChangedEvent`, `ChannelDisappearingTimerChangedEvent`,
+    `ChannelMessagesReadEvent`)
+  - `ChatComposerViewModel.cs:193,202` (`PeerIdentityKeyChangedEvent`,
+    `PeerVerificationChangedEvent`)
+  - `ProfileInspectorViewModel.cs:139,144,155,164` (`ActiveInspectorTarget`,
+    `SelectedConversationId`, `PeerIdentityKeyChangedEvent`,
+    `PeerVerificationChangedEvent`) — navigation observables marshal too, for
+    consistency with the R3-011 rule (L175/L199 already comply).
+- **`IImageDownscalerService`** in `Common/Services` — one shared
+  `Task<byte[]?> DownscaleToPngAsync(string path, CancellationToken)` implementing the
+  ≤256px / ≤512 KiB contract; replaces **four** copy-pasted `LoadDownscaledPngBytes`
+  (`GroupCreationDialogViewModel`, `ProfileInspectorViewModel`,
+  `PersonaProfileDrawerViewModel`, `CreatePersonaDialogViewModel`). Fixes the [VM-002]
+  `Avalonia.Media.Imaging.Bitmap`-in-VM violation and the drift risk.
+- **Group leave/eviction session leaks ([UISS-007])** — `SessionScopeFactory` and
+  `ChatDraftStateService` subscribe to `PeerContactDeletedEvent` +
+  `PersonaRelayUnlinkedEvent` but not `GroupMemberRemovedApplicationEvent` (carries
+  `ChannelId` + `MemberId`), so leaving a group leaks the cached `ChatViewModel` (with
+  its 1-second `Observable.Interval`) and the volatile draft:
+  - `SessionScopeFactory`: `if (evt.MemberId == CurrentPersona?.IdentityId)
+    EvictChat(evt.ChannelId)` — **must be persona-gated**: evicting on *any* member
+    removal would tear down our live session while we're still in the channel.
+  - `ChatDraftStateService`: `ClearDraft(evt.MemberId, evt.ChannelId)` unconditionally —
+    drafts are keyed `(persona, channel)`, so a non-local `MemberId` is a harmless
+    no-op; no gate needed.
+  - Covers both surfaces automatically: Commit 5's sidebar Leave and the inspector's
+    `LeaveGroupAsync` both publish the event.
+- **Excise `ChatDraftModel.ExpireAfterSeconds`** — dead since the fake composer timer
+  was removed: drop the positional param, fix `ChatComposerViewModel.cs:857`
+  (`ExpireAfterSeconds: null`), simplify the `SaveDraft` empty-check
+  (`ChatDraftStateService.cs:95`), update `ChatDraftStateServiceTests.cs:57,70` (the
+  300-retained test goes away with the field).
+
+### Commit 7: conversation-list SQL aggregation (perf)
+
+`SqlConversationListQueryService.GetConversationsAsync` (L93-97) materializes **every
+unexpired `ChatMessageEntity` across all channels** on every reload — every send,
+receive, and mark-read — just to compute `latestByChannel` + `unreadCountByChannel`
+in memory. O(all messages) CPU/GC per UI refresh.
+
+- Unread counts → SQL `GROUP BY ChannelId` `SELECT ChannelId, COUNT(*)`.
+- Latest-per-channel → keep the `COALESCE(ReceivedAtUnixMs, TimestampUnixMs) DESC, Id
+  DESC` ordering; either a `ROW_NUMBER() OVER (PARTITION BY ChannelId)` window function
+  or a per-channel correlated `OrderByDescending(...).FirstOrDefaultAsync()` (indexed
+  seek, O(channels) rows). Implementation chooses whichever EF/SQLite translates
+  cleanly — **acceptance criterion: no full-entity materialization; rows returned are
+  O(channels + latest-only)**, identical ordering semantics.
+
 ---
 
 ## Test plan
@@ -280,6 +335,10 @@ New sidebar commands on `ChatsSidebarViewModel`:
 | Inspector VM tests | event → `LoadGroupAsync` reload; invite candidates carry enriched name + avatar bytes; blocked/pending contacts filtered out; `ShowInviteEmptyState` toggles; `OpenMemberInspector` no-ops on own identity; `IsInvited` true for `MembershipState.Invited` rows |
 | `ChatsSidebarViewModel` tests | `OpenConversationInspector` selects before opening (assert `SelectConversation` observed before `OpenInspector` on the nav double); mute toggle writes `Always`/`Off`; `ClearConversationHistory` + `LeaveGroup` confirm-dialog paths; mute-changed observable flips `IsMuted` on the live model |
 | `ConversationMuteStateService` tests | `SetMuteAsync` raises `ConversationMuteChanged` on the observable |
+| `SessionScopeFactoryTests` | `GroupMemberRemovedApplicationEvent` evicts the channel scope when `MemberId` is the current persona; does **not** evict when another member is removed |
+| `ChatDraftStateServiceTests` | `GroupMemberRemovedApplicationEvent` clears `(member, channel)` drafts; `ExpireAfterSeconds`-free model round-trips |
+| `IImageDownscalerService` tests | ≤256px bound, ≤512 KiB cap, non-image → null (port the mirrored VM behavior) |
+| `SqlConversationListQueryServiceTests` | same observable results with aggregation pushed to SQL (existing tests are the regression net); ordering tie-break preserved |
 
 ## Edge cases
 
@@ -295,11 +354,21 @@ New sidebar commands on `ChatsSidebarViewModel`:
   selection-changed close-subscriber from tearing down the panel that just opened.
 - Inspector-initiated mute → `ConversationMuteChanged` → sidebar `IsMuted` flips without
   a full reload (and vice versa).
+- Another member evicted while we remain in the group → `SessionScopeFactory`
+  persona-gate leaves our cached `ChatViewModel` + drafts intact.
+- Local persona leaves/evicted → event-driven scope+draft teardown even when the leave
+  was initiated outside the UI (e.g. a second client).
 
 ## Deliberately out of scope
 
 - Relay-scoping invite candidates to the group's relay (orthogonal consent question).
 - Inspector `ChatViewModel` header switching to canonical `AvatarBytes` (optional bonus).
+- `IPeerVerificationStateService` — the three VMs (`ChatViewModel`,
+  `ChatComposerViewModel`, `ProfileInspectorViewModel`) each subscribe to
+  `PeerIdentityKeyChangedEvent`/`PeerVerificationChangedEvent` and each run their own
+  `GetPeerVerificationAsync` for the same peer. Worth consolidating (or projecting
+  `NeedsApproval` onto `ConversationSummaryModel`), but it needs its own
+  event-ownership design — separate slice.
 
 ## Open question
 
