@@ -169,7 +169,7 @@ is shared by every VM. Groups get the identical pipeline:
   and `ChatViewModel`'s header pill can read `ConversationSummaryModel.AvatarBytes`
   directly (optional cleanup, not required).
 
-### Commit 3: invite candidate enrichment (unchanged)
+### Commit 3: invite candidate enrichment + filtering
 
 - `PeerInviteCandidateModel` → `(PeerId, DisplayName, byte[]? AvatarBytes)` in
   `InspectorModels.cs`.
@@ -177,12 +177,48 @@ is shared by every VM. Groups get the identical pipeline:
   injected) using the `GroupBy`-dedup + avatar-preference map from
   `GroupCreationDialogViewModel.RefreshContactsForSelectedRelay`; fallback
   `contact.DisplayName`.
+- **Filter `c.State == ContactState.Active`** — matching
+  `GroupCreationDialogViewModel` (`GroupCreationDialogViewModel.cs:131`). Today blocked/
+  pending contacts appear in the flyout and fail on click.
 - Flyout `ItemTemplate` — `PeerAvatar` 28px + `TextBlock` inside the invite `Button`,
   mirroring `GroupCreationDialog.axaml`.
+- **Empty state**: when `InviteCandidates` is empty the flyout currently renders a blank
+  ListBox — expose `[ObservableProperty] bool _showInviteEmptyState` set after building the
+  collection (explicit + unit-testable rather than relying on `Count` change notification),
+  and a `TextBlock` ("No contacts available to invite", secondary brush) alongside the
+  ListBox bound to it.
 
----
+### Commit 4: inspector roster correctness (sweep findings)
 
-## Test plan
+Fixes from the group/inspector sweep — all verified in this worktree:
+
+- **Broken promote/demote XAML** (`ProfileInspectorView.axaml:304,313`): `Content="↑"` and
+  `Content="↓"` sit *inside* the `<Button>...</Button>` body, so the buttons render the
+  literal text `Content="↑"`. Move to attributes (`<Button ... Content="↑" />`), matching
+  the `✕` evict button at L318 which is already correct.
+- **Self-inspection** (`ProfileInspectorViewModel.OpenMemberInspector` ~L658): navigating
+  to `DirectPeer` with `member.MemberId == persona.IdentityId` opens `Contact Info` for
+  your own identity (Block Contact / Delete Contact / no safety number). Guard:
+  `if (member.MemberId == persona.IdentityId) return;` — own row stays clickable but
+  inert, consistent with `CanEvict` already excluding self.
+- **Invited vs active members look identical**: `GroupMemberItemModel` already carries
+  `State` (`MembershipState.Active`/`Invited`) but the row renders only `DisplayName` +
+  `Role`. Add an "Invited" badge `TextBlock` (`IsVisible="{Binding State, Converter=...}"`
+  or a precomputed `IsInvited` bool on the model — prefer the bool to avoid a new
+  converter) shown when `State is MembershipState.Invited`; pending members also read
+  correctly under role/demote logic since `canPromote`/`canDemote` already require
+  `isActive`.
+- **Group `Clear History` parity** (optional, low-risk): `ClearChannelHistoryAsync` on
+  `_actions` is already channel-scoped and used by `DirectPeer` (`ClearHistoryAsync` L575:
+  confirm dialog → `_actions.ClearChannelHistoryAsync(persona.IdentityId, ChannelId, ct)`,
+  no admin check — any member clears only their local view). Add a `ClearGroupHistory`
+  command mirroring it (guard `Group is null`, confirm text mentioning `Group.Title`,
+  call with `Group.ChannelId`) + a `Clear History` button in `Group Info` above
+  `Leave Group`.
+
+`LoadDownscaledPngBytes` using `Avalonia.Media.Imaging.Bitmap` inside the VM stays — it
+mirrors `PersonaProfileDrawerViewModel` (existing pattern); extracting a shared
+image-scaling service is a separate refactor.
 
 | Layer | Coverage |
 |---|---|
@@ -190,7 +226,7 @@ is shared by every VM. Groups get the identical pipeline:
 | `GroupAvatarCache` tests | matching hint → hit, zero profile/blob IO; differing hint + same ref → cached bytes (no re-download); differing hint + new ref → re-download; `Avatar is None` → evict + null; `hint: null` delegation still resolves correctly (no footgun) |
 | `ConversationStateService` tests | event → reload; group rows carry `AvatarBytes` + `AvatarHash` post-reload |
 | `SqlConversationListQueryServiceTests` | `AvatarHash` populated for groups, null for directs, changes across avatar mutations |
-| Inspector VM tests | event → `LoadGroupAsync` reload; invite candidates carry enriched name + avatar bytes |
+| Inspector VM tests | event → `LoadGroupAsync` reload; invite candidates carry enriched name + avatar bytes; blocked/pending contacts filtered out; `ShowInviteEmptyState` toggles; `OpenMemberInspector` no-ops on own identity; `IsInvited` true for `MembershipState.Invited` rows |
 
 ## Edge cases
 
