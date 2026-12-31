@@ -14,7 +14,7 @@ The only output is a shortlist of places a human must inspect, appended to
 **§ Closer Look shortlist** at the bottom. Format per entry:
 
 ```
-- [blocker|high] `path/to/file.cs:LINE` — why it matters (invariant/spec ID).
+- [blocker|high] `path/to/file.cs:LINE` — why it matters (<SPEC-ID> or correctness|concurrency|security).
   Check: <the specific question a human must answer>
   Trigger: <caller + input that reaches it — required, proves reachability>
 ```
@@ -22,49 +22,28 @@ The only output is a shortlist of places a human must inspect, appended to
 No per-slice summaries, no bookkeeping, no `medium`/`low` tier — anything that cannot
 meet the severity rubric + trigger requirement is noise, not a finding.
 
-## Review workflow
+## Review workflow — execute the `net-diff-code-review` skill
 
-1. **Stage 1 — high-bar scan (per slice, parallelizable).** Read the slice's invariant
-   card(s) in § Invariant cards, then the slice's net diff
-   (`git diff -w 4899f202..238349f5 -- <scope paths>`). Flag ONLY:
-   - concrete correctness, concurrency, security, or privacy risks;
-   - clear violations of a hard invariant (`INV-*`, `DEC-*`, `DEP-*`, `SYS-*`, `HAZ-*`,
-     `[VM-*]`, `[R3-*]`, `[UISS-*]`, `[REPO-*]`, anti-shortcut rules 1–16);
-   - suspicious workarounds or high complexity where intent is unclear.
-   Explicitly FORBIDDEN: style nits, naming, doc tweaks, low-severity items, anything
-   already flagged-and-dispositioned in § Mechanical pre-audit or § Architecture &
-   capability delta, and **any flag raised from the diff alone without reading the
-   surrounding code at HEAD**.
-2. **Stage 1.5 — seam pass (once, after slice scans).** Check the deliberate dual
-   implementations and cross-slice contracts listed in § Seam contracts — drift between
-   siblings is where violations hide.
-3. **Stage 2 — adversarial self-verification.** For every candidate, attempt disproof in
-   order and record the evidence:
-   - (a) **HEAD context** — read ~50 lines around the site at HEAD; is it already guarded
-     by the caller, the same method, or a later line? (the diff hides this)
-   - (b) **Spec exemption** — does `DecisionRegister.md` or the rule's own text explicitly
-     allow it? (e.g. rule-15's real-socket exclusion, `DEC-GENESIS-BLOB-TENANCY`)
-   - (c) **Precedent** — does the identical pattern exist elsewhere in the codebase,
-     accepted and registered? If yes, flagging it is noise.
-   - (d) **Test coverage** — is the suspected failure mode already asserted by a semantic
-     test that passes at HEAD?
-   A candidate survives only if all four disproofs fail **and** the verifier can write a
-   concrete trigger ("caller X with input Y reaches this"). Drop anything disproven into
-   the slice's **Disproven** list with a one-line reason.
-4. **Emit the shortlist** from survivors only. **Drop criteria** (hard):
-   - no named invariant/spec anchor → drop;
-   - no articulable production trigger → drop;
-   - issue fixed by a later commit in the range (superseded at HEAD) → drop;
-   - duplicate root cause already shortlisted → merge into one entry citing exemplar
-     locations.
+Process lives in `source/.agents/skills/net-diff-code-review/SKILL.md` — follow it
+verbatim (Stage-1 high-bar scan → Stage-1.5 seam pass → Stage-2 fresh-verifier
+disproof → shortlist). This plan is the **instance document**: it pins the range and
+carries the repo-specific data the skill can't generate — dispositioned pre-audit
+results, the capability/port deltas, and the slice table with tracking placeholders.
 
-   **Severity rubric:** `blocker` = reachable secret leak, privacy exposure, data loss,
-   or security-boundary breach, or a hard invariant violation on a live path;
-   `high` = hard invariant violation with a real production trigger. Everything else is
-   noise — do not record it.
-
-When a net-diff hunk looks suspicious and intent matters, consult `git log -p --follow
--- <file>` for that file only — do not review commits wholesale.
+- **Range:** `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5`
+- **Pre-audit script:** `source/.agents/skills/net-diff-code-review/scripts/preaudit.ps1
+  -Base 4899f202...` — already run; results + triage notes are in § Mechanical
+  pre-audit below (which also adds scans the script doesn't cover: `.ToList*`/
+  sync-over-async, onion `using`-direction, log-template identifiers, `= null`
+  defaults). Do not re-grep.
+- **Invariant cards:** `source/.agents/skills/net-diff-code-review/references/cards/`
+  — load per slice via its **Cards** column (U=universal, D=desktop, A=application,
+  R=relay, C=chat, M=media, I=infra, F=file-transfer, T=tests, Sim=simulator, Q=qms).
+  Open a full spec file only to confirm a suspected violation.
+- **Seam contracts:** `source/.agents/skills/net-diff-code-review/references/seam-contracts.md`
+  — all 5 apply to this range; contract 5 (spec↔reality) is SL-11's job.
+- **Per-hunk history:** `git log -p --follow -- <file>` only when a net-diff hunk is
+  suspicious and intent matters — never review commits wholesale.
 
 ## Excluded noise (pre-triaged — do not review)
 
@@ -73,8 +52,8 @@ When a net-diff hunk looks suspicious and intent matters, consult `git log -p --
   (the three highest-churn files in the range; all gone).
 - `.gitignore`, `.agents/skills/fluentassertions/.gitignore`, `source/Percolator.sln`
   (assembly adds only).
-- All `*.md` plan/README/doc churn inside project dirs except the 4 spec-register files
-  assigned to SL-11.
+- All `*.md` plan/README/doc churn inside project dirs except the spec-register and
+  `Design.md` files assigned to SL-11 and `Percolator.Relay/README.md` (SL-1c).
 - Test/debug artifacts: `diag*.log`, `test*.txt`, `test-dht-probe*.ps1`.
 
 ## Mechanical pre-audit (already run — do NOT re-grep)
@@ -177,13 +156,13 @@ interface-segregation candidate (`DEC-RELAY-SIGNING-KEY-PORT` precedent — narr
 
 | Interface | New members | Owning slice / check |
 |---|---|---|
-| `Domain/Delivery/Ports/IPendingMailboxRegistrationRepository` | +1 | SL-2/SL-10: implemented in **both** Sqlite+Postgres? Covered by shared contract suite (`DEC-PG-CONTRACT-PARITY-VERIFICATION`)? |
-| `Application/Hosting/IStunResponderPort` | +2 | SL-3: justified by STUN adapter or fattened port? |
-| `Application/Hosting/IRelayOpsSnapshot` | +1 | SL-1: counter has a real `Interlocked` source (`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`)? |
-| `Application/Hosting/ILifecycleHandle` | +1 | SL-2 |
-| `Application/Ports/IGroupWireCodec` | +2 | SL-4: avatar/description codec members — placement vs `INV-PAYLOAD-OPACITY` |
-| `Relay/Adapters/Hosting/IHostLifetimePort`, `IEnvVarSource` | +2/+1 | SL-1 |
-| `Desktop/.../IChatComposerViewModelFactory`, `IEmojiCatalogService` | +1/+1 | SL-6 |
+| `Domain/Delivery/Ports/IPendingMailboxRegistrationRepository` | +1 | SL-2b/SL-10t: implemented in **both** Sqlite+Postgres? Covered by shared contract suite (`DEC-PG-CONTRACT-PARITY-VERIFICATION`)? |
+| `Application/Hosting/IStunResponderPort` | +2 | SL-2a/SL-3a: justified by STUN adapter or fattened port? |
+| `Application/Hosting/IRelayOpsSnapshot` | +1 | SL-2a/SL-1b: counter has a real `Interlocked` source (`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`)? |
+| `Application/Hosting/ILifecycleHandle` | +1 | SL-2a |
+| `Application/Ports/IGroupWireCodec` | +2 | SL-4b: avatar/description codec members — placement vs `INV-PAYLOAD-OPACITY` |
+| `Relay/Adapters/Hosting/IHostLifetimePort`, `IEnvVarSource` | +2/+1 | SL-1a/SL-1b |
+| `Desktop/.../IChatComposerViewModelFactory`, `IEmojiCatalogService` | +1/+1 | SL-6b |
 
 ### New operator/config surface (under-spec trace target)
 
@@ -210,354 +189,281 @@ CLI verbs (`admin registrations <list|approve|reject|block>`,
   must sit on the correct side.
 - New `public` mutable members or public constructors on domain aggregates violate
   `INV-AGGREGATE-ENCAPSULATION`/`INV-INTERNAL-REHYDRATION` — check added aggregate code
-  in SL-4/SL-5 diffs.
+  in SL-4a/SL-5 diffs.
 
-## Seam contracts (Stage 1.5 — check drift, once)
+## Seam contracts (Stage 1.5 — range-specific notes)
 
-These sibling pairs are supposed to stay semantically aligned; drift is the finding:
+The 5 contracts are defined in the skill's `references/seam-contracts.md`. Range-specific
+hooks for this diff:
 
-1. **`TestRelayServer` ↔ `ServeComposition`** (both churned 8–9×): the harness must
-   compose the *same* lifecycle steps/options as production or tests certify a fiction.
-   Diff `TestRelayServer`'s service registration block against `ServeComposition`'s —
-   any step/adapter/limit present in one and absent in the other needs justification.
-2. **Sqlite ↔ Postgres provider parity**: every new member on a shared repository port
-   (see port-surface delta) must exist in both providers with identical semantics and be
-   exercised by the shared contract test suite (`DEC-PG-CONTRACT-PARITY-VERIFICATION`).
-   Same for `InMemory*` adapters vs real adapters used in tests — an in-memory fake that
-   skips the real adapter's guard rails certifies nothing.
-3. **Lifecycle engine ↔ host ordering**: `Percolator.Application.Hosting` step
-   definitions vs `INV-RELAY-ORDERED-LIFECYCLE`'s fixed order — a step added in the
-   engine but placed wrong in `ServeComposition`'s order (or gated inside a step instead
-   of at inclusion) is a finding.
-4. **Migration ↔ entity parity**: every new entity property under
-   `Infrastructure.Sqlite`/`Postgres` persistence must appear in a migration of the same
-   provider (`INV-PG-RELAY-SCHEMA-PARITY`); a mapped-but-unmigrated column fails at
-   runtime, not compile time.
-5. **Spec ↔ reality**: register entries citing these features (`RH-001` canonical ports,
-   `RH-003/206` limiters, `RH-004/201/203/601` token hardening, `SYS-MEDIA-METADATA-SANITIZATION`)
-   must describe what HEAD actually does — an implemented-behavior/spec mismatch is an
-   under- or over-spec finding for SL-11.
+- **Contract 1** (`TestRelayServer` ↔ `ServeComposition`): both churned 8–9× in this
+  range — highest-drift-risk pair here. SL-9 × SL-1b.
+- **Contract 2** (provider parity): `PendingMailboxRegistrationContractTests.cs` in
+  `Percolator.Infrastructure.Postgres.Tests` is the shared-suite evidence — SL-10t.
+- **Contract 3** (lifecycle ordering): `ServeCompositionTests` asserting step *order*
+  is the enabler — SL-1d verifies it exists.
+- **Contract 4** (migration↔entity): new encrypted avatar/description columns +
+  `AddMailboxCapabilityIdentityKey` — SL-10.
+- **Contract 5** (spec↔reality): register entries citing `RH-001` canonical ports,
+  `RH-003/206` limiters, `RH-004/201/203/601` token hardening,
+  `SYS-MEDIA-METADATA-SANITIZATION` — SL-11.
 
 ---
 
-## Invariant cards (distilled — open full spec ONLY to confirm a suspected violation)
-
-### Card U — Universal (every slice)
-
-From `.agents/skills/anti-shortcut-discipline/SKILL.md` (16 rules) + QMS principles:
-
-- **Deps:** required collaborators non-nullable ctor params, no `= null` (r1); no
-  `IServiceProvider`/service-locator in domain/app services (r9).
-- **Realism:** no fake/`Task.FromResult` outward adapters; every outward adapter needs a
-  happy-path round-trip test; fail fast on missing preconditions, no synthetic aggregates (r3).
-- **Scoping:** fanouts iterate owned contacts/joined channels only (r4); no cross-host RAM
-  peeking or remote DI access (r2, r13); no coordinator side-channel state (r14).
-- **CQRS:** reads use `*QueryService` flat DTOs — domain repos are write-only (r8).
-- **Durability:** outbound payloads stage as `OutboxJob` before dispatch (r11, `DEC-OUTBOX-FIRST`).
-- **Reactive:** `.Subscribe` anchored `.AddTo(ref Disposables)` (r10); deterministic signal
-  awaiting, no magic sleeps (r15); `IDbContextFactory` injected directly — no captive-scope
-  facades (r16, `[REPO-001]`).
-- **Tests:** capability containment not `HaveCount(N)` (r12).
-- **QMS:** zero in-code requirement tags; requirement IDs live in spec registers only.
-
-**Privacy probes (run in every slice):**
-- New persisted columns/entities holding raw tokens, keys, or secrets (digest-at-rest
-  rules: `DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST`, `DEC-RELAY-DRAIN-TOKEN-DIGEST`,
-  `DEP-INFRA-RELAY-ROOT-SECRET-EXCLUSION`).
-- New wire DTO/proto/envelope fields carrying sender identifiers or social-graph data
-  (`SYS-BLINDED-RELAY-ENVELOPES`, `HAZ-RELAY-HEADER-CORRELATION`).
-- In-memory caches/state keyed without persona where the data is persona-private — a
-  cross-persona leak across `SYS-ISOLATED-PERSONAS`/`UISS-007` session teardown.
-- New outbound fetches/connections to peer-supplied locations without the consent gate
-  (`SYS-UNTRUSTED-ENDPOINT-CONSENT`/`SSRF-DENIAL`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`).
-
-**Performance probes (run in every slice — flag only with a named unbounded input):**
-- `await` inside `foreach` over query results or member lists where the count is
-  caller-influenced (N+1 on a reload/send hot path).
-- New filtered/sorted columns without an index in the same migration (`REPO-006` —
-  e.g. `expires_at_utc` precedent is *indexed*).
-- O(collection) rebuild/`.ToList()` executed per event on UI-bound paths
-  (`ChatViewModel` reload path is the known hotspot).
-- New caches/registries/dictionaries without a stated bound (unbounded-growth class —
-  the avatar-cache LRU is the precedent finding).
-- Blocking on async (`.Result`/`.Wait()`/`GetResult()`) outside `Main` composition.
-
-### Card D — Desktop (`Percolator.Desktop`, `*.Desktop.Tests`, `*.Desktop.Generators`)
-
-- **Purity:** VMs contain zero Avalonia types/pixels/`Window` [VM-002]; dialogs via injected
-  dialog service [VM-014], [CB-007]; code-behind is imperative view mechanics only [CB-001],
-  Loaded/Unloaded + Attached/Detached pairing [CB-004].
-- **DI:** mandatory ctor DI [VM-003], child VMs via injected factories [VM-009].
-- **State:** `[ObservableProperty]`/`[RelayCommand]` only [VM-005]; CQRS read projections
-  [VM-006]; shared state only via UI-state services mutated on-UI-thread
-  [VM-017]/[UISS-002]; computed props over one-off converters [VM-015].
-- **Reactive:** anchor to `ref Bag` [R3-005]; marshal off-thread sources via
-  `.ObserveOnUIThread()`/`.ObserveOnCurrentSynchronizationContext()` [R3-011]; disposal of
-  projected items [R3-009]; `SelectAwait` with explicit `AwaitOperation` + forwarded ct
-  [R3-010]; `FakeTimeProvider` for timers [VM-007]/[R3-012].
-- **State services:** justify cross-VM sharing [UISS-001]; lock all state [UISS-003]; publish
-  outside locks [UISS-004]; read-only public projections [UISS-005]; subjects for ephemeral
-  events, RRP for continuous state [UISS-006]; persona/session teardown clears state
-  [UISS-007]; deterministic disposal [UISS-009].
-- **XAML:** `x:DataType` on roots + DataTemplates [VIEW-001]/[VM-018]; compiled ancestor
-  casts [VIEW-002]; semantic Fluent tokens `{DynamicResource}` [VIEW-004]/[STYLE-004..008];
-  text trimming in `*`/`Auto` cells [VIEW-007]; virtualization constraints [VIEW-005].
-- **Tests:** state-based asserts, never `Received(N)`/`Verify()` [VM-010]; delete
-  property-setter/`Task.Delay`/`HaveCount` tests [VM-011]; in-memory runner unless real
-  dispatcher needed [VM-012]; mandatory suite for logic-bearing VMs [VM-013].
-
-### Card A — Application + Hosting engine
-
-- `INV-PAYLOAD-OPACITY` — plugin payloads are opaque `AppId`-tagged bytes.
-- `INV-CQRS-SEPARATION` — writes via aggregates/repos; reads via flat query services.
-- `INV-CHANNEL-SERIALIZATION-GATE` — per-channel async lock around ratchet pipelines;
-  unrelated channels proceed in parallel.
-- `INV-PLAINTEXT-ZEROIZATION` — zeroize plaintext/key buffers immediately; logs carry
-  sanitized metadata only.
-- `INV-APP-EVENT-BUS-DECOUPLING` — `IApplicationEvent` ≠ `IDomainEvent`; async `ValueTask`
-  dispatch; subscription/fault registration returns deterministic `IDisposable`.
-- `DEC-OUTBOX-FIRST` — persist before transmit, always.
-- `DEC-PRECRYPTO-REPLAY-FILTER` — replay/rate checks before asymmetric crypto.
-- `DEC-OUT-OF-BAND-FAULT-ISOLATION` — subscriber faults go out-of-band, never republished
-  to the bus (`HAZ-BUS-RECURSIVE-EVENT-STORMS`).
-- `DEC-GENESIS-BLOB-TENANCY` — genesis avatar upload precedes channel persistence;
-  tenancy delegated to initiating owner with exactly one active mailbox binding.
-- Lifecycle engine (`Application/Hosting`): ordered steps, reverse teardown, gating by
-  step inclusion — never inside a step (relay `INV-RELAY-ORDERED-LIFECYCLE` realization).
-
-### Card R — Relay host (`Percolator.Relay*`)
-
-- `INV-RELAY-ENV-ONLY-CONFIG` — all config via `PERCOLATOR_RELAY__*` env; fail-closed on
-  missing/malformed; no config files, no secret defaults.
-- `INV-RELAY-SECRET-FILE-GATE` — secrets only as file paths; reject `mode & 0o077 != 0`;
-  exact-length reads; zeroize buffers in `finally`; inline secret env rejected.
-- `INV-RELAY-IDENTITY-UNDERKEYS` — identity re-derived from mounted pubkey; optional
-  `RELAYIDENTITYID` pin must match; fail closed before transport binds.
-- `INV-RELAY-ORDERED-LIFECYCLE` — fixed step order; reverse unwind; feature gating at
-  step inclusion, never inside a step.
-- `INV-RELAY-ADMIN-CONFINEMENT` — admin composes DB-only slice; zero secrets/transport/
-  hosted services; private key never read on admin path.
-- `INV-RELAY-COLDPATH-VERBS` — `init`/`identity`/`migrate`/`healthcheck` compose no
-  listeners/hosted services; `init` writes `0400`, never overwrites.
-- `INV-RELAY-PRIVACY-CLAMP` — `Warning` floor on framework + `Percolator.*` logs;
-  identifiers (accounts, tokens, IPs, blob/queue/swarm IDs) prohibited in log templates.
-- `INV-RELAY-PENDING-BOUND` — pending-registration cap (`MaxPendingRegistrations`,
-  default 1000) + TTL pruner; `Approved`/`Rejected`/`Blocked` latched forever;
-  `requested_at_utc` never refreshed.
-- `DEC-RELAY-DISCRIMINATED-VERBS` — `CliVerb` discriminated family; decide/list
-  unconfusable; exit-code mapping fixed.
-- `DEC-RELAY-PERVERB-ROOTS` — `ServeComposition`/`AdminComposition`/`MigrateComposition`
-  are the only `IServiceCollection` roots.
-- `DEC-RELAY-INNER-WEBHOST-KESTREL` — transport limits apply only inside inner
-  `WebApplication`; unset `TransportLimits` fields = option defaults.
-- `DEC-RELAY-PERCOLATOR-PART-STAGING` — `.percolator-part` is the shared staging
-  vocabulary between writer and orphan sweep.
-- `DEC-RELAY-INMEMORY-ONLY-TELEMETRY` — `RelayOpsSnapshot` counters only from real
-  `Interlocked` sources; no hot-table queries, no fake constant-zero telemetry.
-- `DEC-RELAY-PINNED-IMAGE-DIGESTS` — sha256-pinned base images, self-contained
-  `linux-x64`, non-root; secrets staged via `secrets-init` into named volumes.
-- Register context: `SYS-BOUNDED-RELAY-QUOTAS`, `SYS-PRE-CRYPTO-INGRESS-PROTECTION`
-  (two-tier: per-destination-account buckets for capability-gated; `HMAC(salt,IP)`
-  blinded buckets for pre-auth — never raw IPs), `DEC-ACCOUNT-IDENTITY-RANDOM-ACI`
-  (random ACI + first-claim `identity_key` pin + `existing_drain_token` re-claim),
-  `HAZ-RELAY-IDENTITY-SQUAT`, `DEC-CANONICAL-PORT-RANGE` (5100–5199 only).
-
-### Card C — Apps.Chat (+ Domain.Delivery + PluginSdk events)
-
-- `INV-CHAT-CQRS-AUTHORITY` — channel aggregate is write authority; timelines via
-  fast-path queries.
-- `INV-CHAT-SENDER-AUTH` — cross-channel/sender authorization guard on every ingress.
-- `INV-DUAL-EXPIRATION-GUARD` — disappearing messages enforced in two places.
-- `INV-CHAT-INTRO-CONSENT-FLOW` — ask-before-introducing consent before card forwarding.
-- `DEC-PAIRWISE-GROUP-INVITES` — group invites delivered over pairwise channels.
-- `DEC-BUCKET-PADDING` — stepped padding before encryption (`HAZ-CIPHERTEXT-SIZE-CORRELATION`).
-- `DEC-ID-ONLY-REPLIES` — reply refs carry IDs, zero plaintext.
-- `DEC-SENDER-LINK-PREVIEWS` — sender-generated previews only (no recipient fetch —
-  `SYS-UNTRUSTED-ENDPOINT-*`).
-- Group fanout: MRM fanout seals only to distributed sender-key recipients; outbox
-  defer bounded to viable pairwise deliveries.
-- Domain side: `INV-AGGREGATE-ENCAPSULATION`, `INV-INTERNAL-REHYDRATION` (internal-only
-  `Rehydrate`), `INV-PURE-DOMAIN-PORTS`, kernel `INV-TIME-INVERSION` /
-  `INV-SECRET-ZEROIZATION` (`ISensitiveSecret` + `IsZeroed`), `DEC-STRUCT-DOMAIN-RESULT`.
-- PluginSdk: `INV-APPID-ISOLATION`, `INV-DESCRIPTOR-REDACTION`, `DEC-OOB-BLOB-REFERENCE`.
-
-### Card M — Media & group profile metadata (Apps.Chat Media/Groups sanitizers + blob path)
-
-- `SYS-MEDIA-METADATA-SANITIZATION` / `HAZ-PAYLOAD-METADATA-EXPOSURE` — strip EXIF/IPTC/XMP/
-  GPS/device IDs **before** chunking+encryption; no code path may bypass the sanitizer.
-- `DEC-MEDIA-EXIF-SCRUBBING` (Infra) — sanitization pipeline placement.
-- `DEP-INFRA-LOCAL-BLOB-STORE` — content-addressed, atomic staging, 100 MB blob /
-  5 GB cache ceilings as `DomainResult` failures.
-- `SYS-STREAM-AEAD-CHUNKED-TRANSFER` — 64 KB chunked AEAD, O(1) memory — no full-blob
-  `MemoryStream` staging on the hot path.
-- `INV-PLAINTEXT-ZEROIZATION` — avatar/description plaintext buffers zeroized.
-- `DEC-GENESIS-BLOB-TENANCY` — genesis uploads via delegated tenancy only.
-
-### Card I — Infrastructure & persistence (incl. Sqlite/Postgres/Windows)
-
-- Port contract invariants: `DEP-INFRA-CONCURRENCY-MODEL` (adapters stateless/reentrant;
-  DbContexts single-threaded per op), `DEP-INFRA-DEFENSIVE-SPAN-VALIDATION` (exact-size
-  span checks before FFI), `DEP-INFRA-NATIVE-FAULT-TRANSLATION` (native faults →
-  `DomainResult`, never crash), `DEP-INFRA-VOLATILE-ZEROIZATION` (`CryptographicOperations.
-  ZeroMemory` on key/plaintext buffers).
-- Relay store rules: `DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST` (SHA-256 digests at rest,
-  `FixedTimeEquals` + dummy compare on miss, reject degenerate secrets),
-  `DEP-INFRA-RELAY-ENVELOPE-TTL` + `DEP-INFRA-RELAY-ENVELOPE-PRUNING` (non-null indexed
-  `expires_at_utc`, physical batched sweep emits `RelayQueuedEnvelopesPrunedEvent`),
-  `DEP-INFRA-RELAY-ROOT-SECRET-EXCLUSION` (no private keys in operational schema),
-  `DEP-INFRA-RELAY-MAILBOX-NOTIFICATION-BROKER` (single broker, one stream per
-  account-device, displace-on-new, disconnect on unlink/delete/rotation, reclaim on dispose).
-- `[REPO-001..011]`: `IDbContextFactory` direct injection; pure persistence (no event
-  publication inside repos); short-lived contexts; explicit tx for multi-table writes;
-  rehydrate via factories, never leak EF entities; SQL-side filtering (no
-  `ToList().Where()`); paginated bounded reads; no hex/Base64 alloc in DB loops;
-  `AsNoTracking` reads; idempotent re-save; structured blobs via proto3 storage messages,
-  no hand-rolled binary layouts.
-- Provider cards: PG `INV-PG-OPERATIONAL-SCHEMA-ONLY`, `INV-PG-RELAY-SCHEMA-PARITY`
-  (snake-case parity), `DEC-PG-FAILCLOSED-OPTIONS`; Sqlite `INV-VAULT-ENCRYPTED-ONLY`,
-  `DEC-PINNED-SQLITE-KEY`, `DEC-RELATIONAL-OVER-JSON`.
-- `SYS-RESULT-DRIVEN-INGRESS` — no CLR exceptions on the wire hot path.
-
-### Card F — File transfer
-
-- `INV-VERIFY-BEFORE-WRITE` (Merkle-verify piece before disk write),
-  `INV-POOLED-STREAM-BUFFERS`, `INV-EPHEMERAL-SESSION-LISTENER` (on-demand sockets,
-  atomic teardown on stop/removal/lock — `HAZ-DIRECT-TRANSFER-LISTENER-EXPOSURE`),
-  `INV-STANDARD-CRYPTO-ONLY`, `INV-CHANNEL-AUTHORITATIVE-RELAY` (all coordination
-  endpoints resolved from local channel state — never peer-supplied without consent:
-  `SYS-UNTRUSTED-ENDPOINT-CONSENT`/`SSRF-DENIAL`), `INV-SILENT-OFFER-STAGING`.
-- `DEC-DUAL-PLANE-TRANSFER`, `DEC-PRIVACY-GATED-PEX` (RAM-only swarm presence, E2E-only
-  candidate signaling), `DEC-TWO-TIER-MANIFEST`.
-- Domain: `INV-PORTABLE-PATH-SANITIZATION` (`HAZ-PATH-TRAVERSAL-OVERWRITE`),
-  `DEC-CONTIGUOUS-VIRTUAL-STREAM`, `DEC-DOMAIN-SEPARATED-MERKLE`.
-- `DEC-CANONICAL-PORT-RANGE` 5100–5199 enforced end-to-end (RH-001/W1 work).
-
-### Card T — Test code (all `*.Tests`, `ApplicationIntegrationTests`, harness)
-
-- `unit-testing.md`: deterministic (no real clock/network/fs in unit tests — `FakeTimeProvider`),
-  fakes over deep mocks, AAA, black-box asserts, parameterized tests, test-data factories.
-- `[VM-010]` state-based asserts; `[VM-011]` delete-brittle list; `[VM-012]` runner separation.
-- Rule 15: signal-await, no `Task.Delay` — except bounded physical-event waits in real-socket
-  integration tests.
-- Rule 13/14: harness may *inspect* but must not *mutate* node/relay state via DI; no
-  coordinator backdoor dictionaries.
-- `[REPO-011]`-adjacent: contract-parity test suites shared across providers
-  (`DEC-PG-CONTRACT-PARITY-VERIFICATION`).
-
-### Card Sim — Simulator
-
-- Anti-shortcut rules 2/4/5/6/7/13/14/15 dominate: observer isolation via local DB;
-  owned-contact fanouts only; autopilot toggle ↔ `ISimulatedPersonaHost` parity; failures
-  logged + signaled on `ISimulatorStateBus` (zero bare `catch`); default-GUID vs custom
-  nickname discrimination; real gRPC to relay, never `relay.Services` mutation; no
-  coordinator state backdoors; deterministic signal awaiting.
-- `dc29d673` added UI-thread marshaling for facade events — verify every facade→VM event
-  path is marshaled, not just the fixed one.
-
-### Card Q — Spec registers (SL-11 only)
-
-- Meta-specs: `source/spec/qms-spec.md`, `risk-register-spec.md`,
-  `system-requirements-spec.md`, `decision-register-spec.md`,
-  `deployable-requirements-spec.md`.
-- 3-tier symbol rule: zero code symbols in `SYS-*`; inward port interfaces only in `DEP-*`;
-  concrete design details only in `Design.md`. Check edits for leaked concrete symbols,
-  missing `[Verify:]`/`[Control:]` tags on `SYS-*`/`DEP-*` entries, unregistered hazards.
-- **`[Verify:]` does not apply to `HAZ-*`** — hazards carry risk ratings, not
-  verification methods. Only requirement rows need `[Verify:]`/`[Control:]`.
-- **Under-spec check:** every capability in § Architecture & capability delta (env keys,
-  verbs, port members) must trace to a `DEP-*`/`INV-*`/Design.md line. Missing trace =
-  under-spec finding.
-- **Over-spec check:** requirement text asserting *mechanism* rather than *outcome* in
-  `SYS-*`, duplicated/conflicting constraints across registers, or requirements
-  impossible to verify as written.
-
----
 
 ## Slices
 
+Slices are capped ~15–25 **production** files each — sized so one pass can read every
+hunk plus the ~50 lines of HEAD context Stage 2 requires. Test-only slices
+(SL-1d, SL-3c, SL-4c, SL-6d, SL-9, SL-10t) get a **targeted Card-T pass**, not a
+line-by-line audit: check `[VM-010]`/`[VM-011]` discipline, rules 13/14/15, and
+whether new fakes/doubles model the real adapter's contract — nothing else.
+
 Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- <paths>`
-for its diff; the file counts below are net diff coverage. Stage-1 flags go under
+(pathspecs are exact — no manual filtering needed). Stage-1 flags go under
 **Candidates**, Stage-2 rejects under **Disproven**, survivors roll up to the shortlist.
 
-### SL-1 — Relay host: composition, lifecycle, secrets, deploy (69 files)
+### SL-1a — Relay secrets, env binding & domain VOs (19 files)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Relay`, `source/Percolator.Relay.Tests`
-- **Cards:** U, R, T
-- **Focus:** `ServeComposition.cs` (churn 8) vs `DEC-RELAY-PERVERB-ROOTS` +
-  `INV-RELAY-ORDERED-LIFECYCLE`/`ADMIN-CONFINEMENT`; `Program.cs` verb dispatch/exit codes
-  vs `DEC-RELAY-DISCRIMINATED-VERBS`; env binders + `RelaySecretGenerator` vs
-  `INV-RELAY-ENV-ONLY-CONFIG`/`SECRET-FILE-GATE`/`IDENTITY-UNDERKEYS` (atomic 0400 writes,
-  base64 tolerance, TOCTOU on secret paths); `RelayOpsSummaryLogger` vs
-  `INV-RELAY-PRIVACY-CLAMP`/`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`; Dockerfile/compose/
-  `Deploy/` vs `DEC-RELAY-PINNED-IMAGE-DIGESTS` (digest pins, non-root, secrets-init
-  staging, `e880c1be` dev auto-registration must stay dev-only); every new
-  `PERCOLATOR_RELAY__*` key bound by a named binder + documented in
-  `.env.example`/`Deploy/` + Design.md (see § capability delta — unbound or undocumented
-  keys are findings).
+- **Scope:** `source/Percolator.Relay/Adapters/Environment`,
+  `source/Percolator.Relay/Adapters/Secrets`, `source/Percolator.Relay/Domain`
+- **Cards:** U, R
+- **Focus:** every new `PERCOLATOR_RELAY__*` key bound by a named binder + documented in
+  `.env.example`/`Deploy/` + Design.md (capability delta — unbound or undocumented keys
+  are findings); `SecretFileReader`/`RelaySecretGenerator` vs `INV-RELAY-SECRET-FILE-GATE`
+  (mode bits `& 0o077`, exact-length reads, zeroize in `finally`, atomic 0400 writes,
+  base64 whitespace tolerance, TOCTOU on paths); `INV-RELAY-ENV-ONLY-CONFIG` fail-closed;
+  `TransportLimits` VO nullable-field=option-default semantics
+  (`DEC-RELAY-TRANSPORTLIMITS-VO`); VOs self-validating (`INV-DOMAIN-VALUE-TYPES`).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-2 — Pending-registration moderation & lifecycle engine (26 files)
+### SL-1b — Relay composition, verbs, lifecycle & ops (13 files)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Application/Hosting`, `source/Percolator.Application.Tests/Hosting`,
-  `source/Percolator.Infrastructure/Maintenance`, pending-registration
-  repositories/entities/migrations under `source/Percolator.Infrastructure.{Sqlite,Postgres}`
-- **Cards:** U, A, I, R (`INV-RELAY-PENDING-BOUND`), T
+- **Scope:** `source/Percolator.Relay/Program.cs`, `source/Percolator.Relay/Composition`,
+  `source/Percolator.Relay/Application`, `source/Percolator.Relay/Adapters/Cli`,
+  `source/Percolator.Relay/Adapters/Hosting`
+- **Cards:** U, R
+- **Focus:** `ServeComposition.cs` (churn 8) vs `DEC-RELAY-PERVERB-ROOTS` +
+  `INV-RELAY-ORDERED-LIFECYCLE` (feature gating at step inclusion, never inside a step)
+  /`INV-RELAY-ADMIN-CONFINEMENT` (zero secrets/transport/hosted services on admin path);
+  `Program.cs` dispatch + exit codes vs `DEC-RELAY-DISCRIMINATED-VERBS`/
+  `INV-RELAY-COLDPATH-VERBS`/`INV-RELAY-IDENTITY-UNDERKEYS`; `RelayOpsSummaryLogger` vs
+  `INV-RELAY-PRIVACY-CLAMP` + `DEC-RELAY-INMEMORY-ONLY-TELEMETRY` (pre-audit: its
+  `Task.Delay` is `_timeProvider`-virtualized — compliant).
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-1c — Relay deploy & container artifacts (13 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Relay/Dockerfile`, `source/Percolator.Relay/Deploy`,
+  `source/Percolator.Relay/docker-compose.yml`, `source/Percolator.Relay/docker-compose.dev.yml`,
+  `source/Percolator.Relay/.env.example`, `source/Percolator.Relay/.dockerignore`,
+  `source/Percolator.Relay/Dockerfile.dockerignore`, `source/Percolator.Relay/.gitignore`,
+  `source/Percolator.Relay/README.md`, `source/Percolator.Relay/Percolator.Relay.csproj`
+- **Cards:** R, U
+- **Focus:** `DEC-RELAY-PINNED-IMAGE-DIGESTS` (sha256 pins, self-contained `linux-x64`,
+  non-root); `secrets-init` staging modes (Postgres TLS key `0600`); `e880c1be`
+  auto-registration confined to `docker-compose.dev.yml`/`dev.env` only; **no `-w`**
+  on these files — YAML indentation is semantics.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-1d — Relay host tests (23 files — targeted pass)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Relay.Tests`
+- **Cards:** T
+- **Focus:** Card T only — `SecretFileReaderTests` exercise real mode bits/temp files;
+  `ServeCompositionTests` assert step ORDER (not just presence — enabler for seam
+  contract 3); binder tests cover fail-closed paths (`CONFIG_MISSING`/`CONFIG_INVALID`).
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-2a — Relay lifecycle engine & hosting steps (23 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Application/Hosting`,
+  `source/Percolator.Application.Tests/Hosting`
+- **Cards:** U, A, R, T
+- **Focus:** `Percolator.Application.Hosting` step definitions vs
+  `INV-RELAY-ORDERED-LIFECYCLE` fixed order (seam contract 3 — a step gated *inside*
+  rather than at inclusion is a finding); `IStunResponderPort`/`IRelayOpsSnapshot`/
+  `ILifecycleHandle` port additions (port-surface delta — segregation check);
+  step tests assert order + fail-closed behavior, not just presence.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-2b — Pending-registration backlog, mailbox provisioning & blob staging (13 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Application/Delivery`,
+  `source/Percolator.Infrastructure/Maintenance`,
+  `source/Percolator.Infrastructure/Channels`,
+  `source/Percolator.Infrastructure/Plugins/BlobStorage`,
+  `source/Percolator.Infrastructure.Sqlite/Persistence/Repositories/SqlitePendingMailboxRegistrationRepository.cs`,
+  `source/Percolator.Infrastructure.Postgres/Persistence/Repositories/PostgresPendingMailboxRegistrationRepository.cs`
+- **Cards:** U, A, I, R (`INV-RELAY-PENDING-BOUND`)
 - **Focus:** bounded backlog + TTL pruner vs `INV-RELAY-PENDING-BOUND` (latch semantics —
   `Approved`/`Rejected`/`Blocked` must survive sweeps; `requested_at_utc` immutable);
   `PostgresPendingMailboxRegistrationRepository.cs:80` `while (true)` loop;
-  new `IPendingMailboxRegistrationRepository` member must exist in both providers +
-  shared contract suite (seam contract 2); moderation
-  decision write path vs `SYS-SEALED-SENDER-CAPABILITY-GATING`/`HAZ-RELAY-IDENTITY-SQUAT`;
-  pruner/`RelayOpsSummaryLogger` `while (!stoppingToken)` loops have `_timeProvider`
-  delays — confirm bounded batch + no spin on error path.
+  new `IPendingMailboxRegistrationRepository` member in both providers + shared
+  contract suite (seam contract 2 — evidence lives in SL-10t); `OutboxWorker`/
+  `RelayDirectoryService`/`NullRelayMailboxProvisioner` outbound staging honors
+  outbox-first (r11); `ChannelRelayLookup`/`ChannelRelayResolver` resolve relay
+  endpoints from channel state only (`INV-CHANNEL-AUTHORITATIVE-RELAY`);
+  `LocalFileChunkStore`/`FileSystemBlobRootInitializer`/`BlobStagingOptions`
+  `.percolator-part` vocabulary (`DEC-RELAY-PERCOLATOR-PART-STAGING`);
+  `RelayPendingRegistrationsPrunedEvent` on the correct event-bus side.
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-3 — Transport bounds, rate limiting, STUN, privacy clamp (71 files)
+### SL-3a — Relay transport endpoints, server & wire contracts (19 files)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Infrastructure/Transport`, `/Security`,
-  `/DependencyInjection`, `source/Percolator.Infrastructure.Tests/Transport`,
-  `/Serialization`, `/DependencyInjection`, `source/Percolator.Infrastructure.Windows.Tests`
-- **Cards:** U, I, R (privacy clamp), T
-- **Focus:** `KestrelPeerTransportServer.cs:101` `IServiceProvider` flag (pre-audit);
-  `UnauthenticatedDeliveryEndpoint.cs:848` loop; Kestrel inner-host limits vs
-  `DEC-RELAY-INNER-WEBHOST-KESTREL`/`TransportLimits` VO; pre-auth blinded limiter +
-  cost-bucket member limiter vs `SYS-PRE-CRYPTO-INGRESS-PROTECTION` two-tier model
-  (no raw-IP retention); hashed delivery tokens / pinned IK on capability rows /
-  swarm `SHA-256(peer_key)` slots vs `DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST`;
+- **Scope:** `source/Percolator.Infrastructure/Protos`,
+  `source/Percolator.Infrastructure/Serialization`,
+  `source/Percolator.Infrastructure/Transport/Endpoints`,
+  `source/Percolator.Infrastructure/Transport/KestrelPeerTransportServer.cs`,
+  `source/Percolator.Infrastructure/Transport/PeerTransportServerOptions.cs`,
+  `source/Percolator.Infrastructure/Transport/PreAuthIngressInterceptor.cs`,
+  `source/Percolator.Infrastructure/Transport/TransportDispatcher.cs`,
+  `source/Percolator.Infrastructure/Transport/TransportCertificateSanBuilder.cs`,
+  `source/Percolator.Infrastructure/Transport/InMemoryTransportCertificateProvider.cs`,
+  `source/Percolator.Infrastructure/Transport/StunResponderAdapter.cs`,
+  `source/Percolator.Infrastructure/Transport/UdpStunResponderService.cs`,
+  `source/Percolator.Infrastructure/Transport/GrpcAnonymousGroupRelayClient.cs`,
+  `source/Percolator.Infrastructure/Transport/GrpcRelayMailboxProvisioner.cs`
+- **Cards:** U, I, R
+- **Focus:** `KestrelPeerTransportServer.cs:101` `IServiceProvider` flag (pre-audit —
+  forced by inner-`WebApplication` per `DEC-RELAY-INNER-WEBHOST-KESTREL`, or locator
+  evasion?); `UnauthenticatedDeliveryEndpoint.cs:848` `while (true)` (verify it awaits
+  the stream); pre-auth interceptor ordering **before** crypto/DB checkout
+  (`SYS-PRE-CRYPTO-INGRESS-PROTECTION`); `AuthenticatedRelayEndpoint.cs` (churn 6) —
+  registration PoP/identity-key pinning vs `DEC-ACCOUNT-IDENTITY-RANDOM-ACI`/
+  `HAZ-RELAY-IDENTITY-SQUAT`; delivery-token digest verification
+  (`DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST`, fixed-time + dummy-compare-on-miss);
+  queued-envelope TTL always set + indexed (`DEP-INFRA-RELAY-ENVELOPE-TTL`);
+  `ExchangeSwarmTrackerEndpoint`/`ExchangeTransferPipeEndpoint` opt-in + zero-disk
+  (`SYS-FILETRANSFER-DIRECT-DATAPLANE-AND-DISCLOSURE`); `anonymous_group.proto`/
+  `file_transfer_tracker.proto` field additions — new wire fields carry no sender
+  identifiers or social-graph data (`SYS-BLINDED-RELAY-ENVELOPES`,
+  `HAZ-RELAY-HEADER-CORRELATION`); `ProtobufGroupWireCodec`/
+  `ProtobufGroupAvatarReferenceSerializer` round-trip fidelity for the new
+  avatar/description members (`INV-PAYLOAD-OPACITY`).
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-3b — Rate limiters, brokers, ops telemetry & secrets providers (15 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Infrastructure/Security`,
+  `source/Percolator.Infrastructure/DependencyInjection`,
+  `source/Percolator.Infrastructure/Transport/InMemory*.cs`,
+  `source/Percolator.Infrastructure/Transport/RelayEndpointRateLimiters.cs`,
+  `source/Percolator.Infrastructure/Transport/RelayOpsSnapshotProvider.cs`,
+  `source/Percolator.Infrastructure/Transport/Relay/RelayEphemeralTokenStore.cs`
+- **Cards:** U, I, R
+- **Focus:** two-tier rate limiting — per-destination-account buckets on
+  capability-gated endpoints, `HMAC(salt,IP)` blinded buckets pre-auth (never raw IP
+  retention) (`SYS-PRE-CRYPTO-INGRESS-PROTECTION`/`DEC-SIGNAL-PARITY-RATE-LIMITING`);
+  ephemeral token store hashed keys (RH-210); `RelayOpsSnapshotProvider` counters have
+  real `Interlocked` sources only (`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`);
+  `Security/*` mounted-file providers vs `INV-RELAY-SECRET-FILE-GATE`;
   `AddPrivacyClampedLogging` actually floors `Percolator.*` at `Warning`
-  (`INV-RELAY-PRIVACY-CLAMP`); `AuthenticatedRelayEndpoint.cs` (churn 6).
+  (`INV-RELAY-PRIVACY-CLAMP`); InMemory* brokers are registered as the real production
+  adapters here (single-process relay — legit) vs test-only use elsewhere (seam
+  contract 2 checks they model real semantics).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-4 — Group fanout, outbox & sender-key sealing; chat domain/app paths (77 files)
+### SL-3c — Transport, security & serialization tests (23 files — targeted pass)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Apps.Chat/Features/{Messaging,Groups}` (+ remainder not in
-  SL-5), `source/Percolator.Apps.Chat.Tests` (non-media), `source/Percolator.Application/Ports`,
-  `/Services`, `source/Percolator.Application.Tests` (non-Hosting), `source/Percolator.Domain*`,
-  `source/Percolator.PluginSdk`
-- **Cards:** U, A, C, T
-- **Focus:** `eec8e237` MRM fanout sealed only to distributed sender-key recipients;
-  `ee33e892` outbox defer bounded to viable pairwise deliveries — verify the viability
-  predicate can't silently drop the last viable recipient (outbox durability r11,
-  `SYS-ATOMIC-STATE-PERSISTENCE`); encrypted avatar/description domain+ledger wiring
-  (`f4b6e7bf`/`7ce76fb5`) vs `INV-PLAINTEXT-ZEROIZATION`/`INV-AGGREGATE-ENCAPSULATION`;
-  read-receipt/timer events vs `INV-APP-EVENT-BUS-DECOUPLING`; receive-time ordering +
-  composite cursor pagination.
+- **Scope:** `source/Percolator.Infrastructure.Tests/Transport`,
+  `source/Percolator.Infrastructure.Tests/Serialization`,
+  `source/Percolator.Infrastructure.Tests/DependencyInjection`,
+  `source/Percolator.Infrastructure.Windows.Tests`
+- **Cards:** T
+- **Focus:** Card T only — `LiveMailboxPushTests`/`WindowsPeerGrpcTofuRoundTripTests`
+  real-socket waits are bounded physical events (rule-15 exclusion — verify bounds);
+  rate-limiter tests assert blinded-bucket semantics not raw-IP storage; endpoint tests
+  exercise real gRPC surfaces, no in-process mutation (rule 13).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-5 — Media pipeline & group profile sanitizers (13 files)
+### SL-4a — Domain: delivery, group ledger & channel VOs (21 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Domain/Channels`, `source/Percolator.Domain/Delivery`,
+  `source/Percolator.Domain.Kernel`, `source/Percolator.PluginSdk`
+- **Cards:** U, A, C
+- **Focus:** `eec8e237` MRM fanout seals only to distributed sender-key recipients —
+  verify the seal set can't include undistributed/removed members
+  (`HAZ-REMOVED-MEMBER-EAVESDROPPING`); `ee33e892` outbox defer bounded to viable
+  pairwise deliveries — the viability predicate must not silently drop the last viable
+  recipient (r11, `SYS-ATOMIC-STATE-PERSISTENCE`); encrypted avatar/description state on
+  `GroupChannel`/`RelayGroupLedger` vs `INV-AGGREGATE-ENCAPSULATION` +
+  `INV-PLAINTEXT-ZEROIZATION`; `RelayEndpoint` canonical 5100–5199 range
+  (`DEC-CANONICAL-PORT-RANGE`); `ClientBearerSecret` zeroization
+  (`INV-SECRET-ZEROIZATION`); new events on the correct `IApplicationEvent`/
+  `IDomainEvent` side (semantic check, § capability delta).
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-4b — Application & Apps.Chat services (22 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Application/Ports`, `source/Percolator.Application/Services`,
+  `source/Percolator.Application/Groups`,
+  `source/Percolator.Apps.Chat` `:(exclude)source/Percolator.Apps.Chat/Features/Media`
+- **Cards:** U, A, C
+- **Focus:** receive-time ordering + `MessagePageCursor` composite cursor — off-by-one/
+  duplicate-row risk at page boundaries (correctness); read-receipt + timer events
+  published post-commit via `IEventPublisher` (`INV-APP-EVENT-BUS-DECOUPLING`);
+  `GroupLifecycleService` avatar/description wiring + `DEC-GENESIS-BLOB-TENANCY`
+  (`2cb88a62`'s genesis bypass honors delegated tenancy exactly once);
+  `ChatPayloadHandler` ingress auth (`INV-CHAT-SENDER-AUTH`); `IChatMessageQueryService`
+  returns flat read models only (CQRS r8, `VM-006`); `GroupStateSynchronizer`
+  fanout iterates joined/owned channels only (r4); `BlobStorageService`/
+  `RelayEndpointFallback` real adapters, no fake returns.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-4c — Chat/domain/application tests (28 files — targeted pass)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Application.Tests` `:(exclude)source/Percolator.Application.Tests/Hosting`,
+  `source/Percolator.Apps.Chat.Tests` `:(exclude)source/Percolator.Apps.Chat.Tests/Features/Media`
+  `:(exclude)source/Percolator.Apps.Chat.Tests/Features/Groups/AvatarImageSanitizerTests.cs`
+  `:(exclude)source/Percolator.Apps.Chat.Tests/TestDoubles/FakeGroupProfileDoubles.cs`
+  `:(exclude)source/Percolator.Apps.Chat.Tests/TestDoubles/GroupLifecycleTestDoubles.cs`
+  `:(exclude)source/Percolator.Apps.Chat.Tests/TestDoubles/RecordingBlobStorageService.cs`
+  `:(exclude)source/Percolator.Apps.Chat.Tests/TestDoubles/TestImages.cs`,
+  `source/Percolator.Domain.Tests`, `source/Percolator.Domain.IntegrationTests`
+- **Cards:** T
+- **Focus:** Card T only — `GroupChannelTests`/`RelayGroupLedgerTests` cover the
+  sender-key recipient-exclusion and ledger-ordering matrix; new fakes
+  (`FakeAnonymousGroupRelayClient`, `FakeBlobStorageService`,
+  `InMemoryChannelRepository`) model the real ports' failure modes, not a friendlier
+  fiction; outbox/drain tests assert at-least-once not best-effort.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-5 — Media pipeline & group profile sanitizers (14 files)
 
 - **Status:** pending
 - **Scope:** `source/Percolator.Apps.Chat/Features/Media`,
   `source/Percolator.Apps.Chat/Features/Groups/AvatarImageSanitizer.cs`,
-  media/sanitizer tests + test doubles in `source/Percolator.Apps.Chat.Tests`
+  `source/Percolator.Apps.Chat.Tests/Features/Media`,
+  `source/Percolator.Apps.Chat.Tests/Features/Groups/AvatarImageSanitizerTests.cs`,
+  `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeGroupProfileDoubles.cs`,
+  `source/Percolator.Apps.Chat.Tests/TestDoubles/GroupLifecycleTestDoubles.cs`,
+  `source/Percolator.Apps.Chat.Tests/TestDoubles/RecordingBlobStorageService.cs`,
+  `source/Percolator.Apps.Chat.Tests/TestDoubles/TestImages.cs`
 - **Cards:** U, M, T
 - **Focus:** `RelayedAttachmentUploadService.cs:179` `staged = new MemoryStream()` vs
   O(1) streaming (`SYS-STREAM-AEAD-CHUNKED-TRANSFER`); `AvatarImageSanitizer.cs:200`
@@ -567,24 +473,98 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-6 — Desktop chat UX: transcript, bubble, composer, emoji, sidebar/inspector (87 files)
+### SL-6a — Transcript surface & scroll engine (17 files)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Desktop`, `source/Percolator.Desktop.Tests`,
-  `source/Percolator.Desktop.Generators`, `source/Percolator.SourceGenerators`
-- **Cards:** U, D, T
-- **Focus:** subscription marshaling (`R3-011`/`VM-017`) on every event consumed by
-  `ChatViewModel`/`ChatComposerViewModel`/`ProfileInspectorViewModel`; anchoring `[R3-005]`;
-  `ChatTranscriptView`/`ChatTranscriptScrollEngine` virtualization + scroll logic
-  (churn 9) for correctness at edges (first message, pagination, resize);
-  `ChatMessageBubble.axaml` (churn 9) vs VIEW/STYLE tokens; `ItemsRepeater` realization
-  fixes (`13a529a5`, `3ec7e9e4`, `b51b0dbc`, `1aff8f3f`, `e304a34e`) — verify the theme/
-  selector fixes are structural, not patched-over; `ChatComposerViewModelFactory`
-  `IServiceProvider` seam vs `[VM-009]`; `dc29d673`-adjacent marshaling in
-  `PersonaNodeFacade` consumers; `[VM-010]`/`[VM-011]` on the new test suites;
-  O(transcript) `.ToList()` sweeps in `ChatViewModel.cs:538,604,608,611,741` (bounded
-  window only — pre-audit table); any new cache keyed without persona vs
-  `UISS-007`/`SYS-ISOLATED-PERSONAS`.
+- **Scope:** `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptView.*`,
+  `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptScrollEngine.cs`,
+  `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptTemplateSelector.cs`,
+  `source/Percolator.Desktop/Features/Chats/Controls/ChatMessageBubble.cs`,
+  `source/Percolator.Desktop/Features/Chats/Controls/ReactionChip.cs`,
+  `source/Percolator.Desktop/Features/Chats/Controls/ReactionPickerFlyout.*`,
+  `source/Percolator.Desktop/Features/Chats/Themes/ChatMessageBubble.axaml`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/ChatMessageViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/ChatMessageModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/ChatMessageAuxModels.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/ChatMessageSnapshot.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/TranscriptRows.cs`,
+  `source/Percolator.Desktop/Features/Chats/Views/ChatView.*`
+- **Cards:** U, D
+- **Focus:** `ChatTranscriptScrollEngine` (churn 9) — virtualization correctness at
+  edges (first message, pagination seam, resize, prepend vs append); the realization/
+  selector fixes (`13a529a5`, `3ec7e9e4`, `b51b0dbc`, `1aff8f3f`, `e304a34e`,
+  `50f0b514`) must be structural, not patched-over; `ChatViewModel` (churn 6)
+  subscription marshaling `[R3-011]`/`[VM-017]` + anchoring `[R3-005]`; O(transcript)
+  `.ToList()` sweeps at `ChatViewModel.cs:538,604,608,611,741` — bounded window only;
+  `ChatMessageBubble.axaml` (churn 9) semantic tokens `[VIEW-004]`/`[STYLE-004..008]`.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-6b — Composer, emoji & attachment staging (15 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Desktop/Features/Chats/Controls/ChatComposer.*`,
+  `source/Percolator.Desktop/Features/Chats/Controls/EmojiPickerFlyout.*`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/ChatComposerViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/EmojiPickerViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/ComposerEnterDecider.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/ChatComposerViewModelFactory.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/IChatComposerViewModelFactory.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/EmojiCatalogService.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/IEmojiCatalogService.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/NerdGlyphCatalogData.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/ComposerMode.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/EmojiPickerItemModel.cs`,
+  `source/Percolator.Desktop/Assets/Data/emoji-catalog.json`
+- **Cards:** U, D
+- **Focus:** `ChatComposerViewModelFactory` `IServiceProvider` field vs `[VM-009]` —
+  is the seam truly confined + documented (pre-audit flagged the comment's claim);
+  per-channel composer lifecycle (dispose on channel close — `UISS-007`/`[R3-005]`);
+  `ComposerEnterDecider` edge cases (IME, newline modifiers, empty draft);
+  `EmojiCatalogService` static catalog — one-shot load, no per-keystroke reparse;
+  attachment staging paths `ChatComposerViewModel.cs:365,782` bounded by picker input.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-6c — Sidebar, inspector, shell & session plumbing (26 files)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Desktop/Features/Chats/ViewModels/ChatsSidebarViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/ViewModels/GroupCreationDialogViewModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/Views/ChatsSidebarView.axaml`,
+  `source/Percolator.Desktop/Features/Chats/Views/GroupCreationDialog.axaml`,
+  `source/Percolator.Desktop/Features/Chats/Services/ConversationStateService.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/ChatReloadCoordinator.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/SessionScopeFactory.cs`,
+  `source/Percolator.Desktop/Features/Chats/Services/ISessionScopeFactory.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/ConversationSummaryModel.cs`,
+  `source/Percolator.Desktop/Features/Chats/Models/GroupCreationModels.cs`,
+  `source/Percolator.Desktop/Features/Inspector`,
+  `source/Percolator.Desktop/Features/Shell`, `source/Percolator.Desktop/App.axaml`,
+  `source/Percolator.Desktop/Common`, `source/Percolator.Desktop/Percolator.Desktop.csproj`
+- **Cards:** U, D
+- **Focus:** `ConversationStateService`/`ChatReloadCoordinator` vs `[UISS-002..007]` —
+  off-UI fetch + on-UI commit under `_lock`, out-of-lock publication, persona teardown;
+  `238349f5` peer-row dedup in `GroupCreationDialogViewModel`; `2cb88a62` genesis-avatar
+  path surface (bypass is genesis-only); `ProfileInspectorViewModel` event marshaling +
+  `LoadDownscaledPngBytes` Avalonia-type-in-VM (`VM-002` — was it excised or still
+  present?); session-scope eviction on conversation close; `App.axaml` theme single
+  provider `[STYLE-003]`; converters are genuinely multi-use `[VM-015]`.
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-6d — Desktop tests & generators (29 files — targeted pass)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Desktop.Tests`, `source/Percolator.Desktop.Generators`,
+  `source/Percolator.SourceGenerators`
+- **Cards:** T, D
+- **Focus:** Card T only — `ChatTranscriptScrollEngineTests` (churn 9) assert scroll
+  *contract* not pixel internals; `ChatViewModel*Tests` `IServiceProvider` fields must
+  not mask a missing factory (`VM-009`); headless vs in-memory runner split `[VM-012]`;
+  zero `Received(N)`/`HaveCount(N)` `[VM-010]`/`[VM-011]`; generator changes stay
+  output-compatible with `[VM-018]` contracts.
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
@@ -616,7 +596,7 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-9 — Integration test harness & fixtures (25 files)
+### SL-9 — Integration test harness & fixtures (25 files — test code, harness-contract pass)
 
 - **Status:** pending
 - **Scope:** `source/Percolator.ApplicationIntegrationTests`, `source/Percolator.ContractsTests`
@@ -630,26 +610,49 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-10 — Persistence schema, entities & repositories (43 files)
+### SL-10 — Persistence schema, entities & repositories (25 files)
 
 - **Status:** pending
-- **Scope:** `source/Percolator.Infrastructure.Sqlite`, `source/Percolator.Infrastructure.Postgres`
-  (excluding SL-2 pending-registration files), `source/Percolator.Infrastructure.Tests/Persistence`,
-  `source/Percolator.InfrastructureTests`
-- **Cards:** U, I, T
+- **Scope:** `source/Percolator.Infrastructure.Sqlite`
+  `:(exclude)source/Percolator.Infrastructure.Sqlite/Persistence/Repositories/SqlitePendingMailboxRegistrationRepository.cs`,
+  `source/Percolator.Infrastructure.Postgres`
+  `:(exclude)source/Percolator.Infrastructure.Postgres/Persistence/Repositories/PostgresPendingMailboxRegistrationRepository.cs`
+- **Cards:** U, I
 - **Focus:** Postgres migrations vs `INV-PG-RELAY-SCHEMA-PARITY` + squashed-migration
   decision (`DEC-PG-SQUASHED-INITIAL-MIGRATION`); encrypted avatar/description columns +
   entities vs `DEP-INFRA-RELAY-ROOT-SECRET-EXCLUSION` (ciphertext only, no keys) and
   `REPO-011` blob encoding; `SqlConversationListQueryService` aggregation pushed to SQL
-  vs `[REPO-006]`/`[REPO-007]`; idempotent re-save `[REPO-010]` on new tables.
+  vs `[REPO-006]`/`[REPO-007]`; idempotent re-save `[REPO-010]` on new tables;
+  `AddMailboxCapabilityIdentityKey` migration enforces the first-claim identity-key pin
+  (`DEC-ACCOUNT-IDENTITY-RANDOM-ACI`).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
-### SL-11 — Spec register diffs (4 files)
+### SL-10t — Persistence tests (19 files — targeted pass)
+
+- **Status:** pending
+- **Scope:** `source/Percolator.Infrastructure.Tests/Persistence`,
+  `source/Percolator.Infrastructure.Tests/Plugins/Chat`,
+  `source/Percolator.Infrastructure.Tests/Plugins/BlobStorage`,
+  `source/Percolator.Infrastructure.Postgres.Tests`
+- **Cards:** T, I
+- **Focus:** Card T only — `Postgres.Tests/Contracts/PendingMailboxRegistrationContractTests`
+  is the seam-contract-2 evidence that both providers satisfy the new port member
+  (`DEC-PG-CONTRACT-PARITY-VERIFICATION`); `PooledRelayDbContextFactoryTests` uses a
+  real factory, not a captive scope (r16/`[REPO-001]`);
+  `SqlChatMessageQueryServiceTests.cs:182` `while (true)` poll has a real timeout;
+  blob-root sweep tests assert `.percolator-part` vocabulary only
+  (`DEC-RELAY-PERCOLATOR-PART-STAGING`).
+- **Candidates:** _none yet_
+- **Disproven:** _none yet_
+
+### SL-11 — Spec register & Design doc diffs (7 files)
 
 - **Status:** pending
 - **Scope:** `source/SystemRequirements.md`, `source/RiskRegister.md`,
-  `source/DecisionRegister.md`, `source/Percolator.Infrastructure/Requirements.md`
+  `source/DecisionRegister.md`, `source/Percolator.Infrastructure/Requirements.md`,
+  `source/Percolator.Application/Design.md`,
+  `source/Percolator.Apps.FileTransfer/Design.md`, `source/Percolator.Relay/Design.md`
 - **Cards:** Q
 - **Focus:** new/changed entries keep the 3-tier symbol rule (no code symbols in `SYS-*`);
   `RH-*` hardening items cited by commit subjects (RH-001/003/004/201/203/206/210/401/402/601)
