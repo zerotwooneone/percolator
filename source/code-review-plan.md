@@ -16,27 +16,52 @@ The only output is a shortlist of places a human must inspect, appended to
 ```
 - [blocker|high] `path/to/file.cs:LINE` — why it matters (invariant/spec ID).
   Check: <the specific question a human must answer>
+  Trigger: <caller + input that reaches it — required, proves reachability>
 ```
 
-No per-slice summaries, no bookkeeping. Anything that does not survive Stage 2 is dropped.
+No per-slice summaries, no bookkeeping, no `medium`/`low` tier — anything that cannot
+meet the severity rubric + trigger requirement is noise, not a finding.
 
 ## Review workflow
 
 1. **Stage 1 — high-bar scan (per slice, parallelizable).** Read the slice's invariant
    card(s) in § Invariant cards, then the slice's net diff
-   (`git diff 4899f202..238349f5 -- <scope paths>`). Flag ONLY:
+   (`git diff -w 4899f202..238349f5 -- <scope paths>`). Flag ONLY:
    - concrete correctness, concurrency, security, or privacy risks;
    - clear violations of a hard invariant (`INV-*`, `DEC-*`, `DEP-*`, `SYS-*`, `HAZ-*`,
      `[VM-*]`, `[R3-*]`, `[UISS-*]`, `[REPO-*]`, anti-shortcut rules 1–16);
    - suspicious workarounds or high complexity where intent is unclear.
    Explicitly FORBIDDEN: style nits, naming, doc tweaks, low-severity items, anything
-   already flagged-and-dispositioned in § Mechanical pre-audit.
-2. **Stage 2 — adversarial self-verification.** For every Stage-1 candidate, read the
-   surrounding code at HEAD and the *exact* spec clause, then try to disprove it
-   ("already guarded by a caller?", "explicitly allowed by `DecisionRegister.md`?",
-   "covered by the rule's stated exception?"). Drop anything disproven, with a one-line
-   reason, into the slice's **Disproven** list.
-3. **Emit the shortlist** from survivors only.
+   already flagged-and-dispositioned in § Mechanical pre-audit or § Architecture &
+   capability delta, and **any flag raised from the diff alone without reading the
+   surrounding code at HEAD**.
+2. **Stage 1.5 — seam pass (once, after slice scans).** Check the deliberate dual
+   implementations and cross-slice contracts listed in § Seam contracts — drift between
+   siblings is where violations hide.
+3. **Stage 2 — adversarial self-verification.** For every candidate, attempt disproof in
+   order and record the evidence:
+   - (a) **HEAD context** — read ~50 lines around the site at HEAD; is it already guarded
+     by the caller, the same method, or a later line? (the diff hides this)
+   - (b) **Spec exemption** — does `DecisionRegister.md` or the rule's own text explicitly
+     allow it? (e.g. rule-15's real-socket exclusion, `DEC-GENESIS-BLOB-TENANCY`)
+   - (c) **Precedent** — does the identical pattern exist elsewhere in the codebase,
+     accepted and registered? If yes, flagging it is noise.
+   - (d) **Test coverage** — is the suspected failure mode already asserted by a semantic
+     test that passes at HEAD?
+   A candidate survives only if all four disproofs fail **and** the verifier can write a
+   concrete trigger ("caller X with input Y reaches this"). Drop anything disproven into
+   the slice's **Disproven** list with a one-line reason.
+4. **Emit the shortlist** from survivors only. **Drop criteria** (hard):
+   - no named invariant/spec anchor → drop;
+   - no articulable production trigger → drop;
+   - issue fixed by a later commit in the range (superseded at HEAD) → drop;
+   - duplicate root cause already shortlisted → merge into one entry citing exemplar
+     locations.
+
+   **Severity rubric:** `blocker` = reachable secret leak, privacy exposure, data loss,
+   or security-boundary breach, or a hard invariant violation on a live path;
+   `high` = hard invariant violation with a real production trigger. Everything else is
+   noise — do not record it.
 
 When a net-diff hunk looks suspicious and intent matters, consult `git log -p --follow
 -- <file>` for that file only — do not review commits wholesale.
@@ -105,12 +130,35 @@ flags only matter if they mask real behavior.
 | `Infrastructure/Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs:848` `while (true)` | Likely `MoveNext` stream loop — verify it awaits, not spins. |
 | `Infrastructure.Tests/Plugins/Chat/SqlChatMessageQueryServiceTests.cs:182` `while (true)` | Test poll loop — check for a real timeout. |
 
+### materialization / sync-over-async / unbounded growth — perf
+
+| Location @ HEAD | Triage |
+|---|---|
+| `Infrastructure.Sqlite/.../SqlChatMessageQueryService.cs:61,79` `.ToListAsync(ct)` | Page-bounded query result — verify the page cap exists and the query filters SQL-side first ([REPO-006]/[REPO-007]). |
+| `Infrastructure.Sqlite/.../SqlGroupProfileQueryService.cs:45,50` `.ToListAsync` + `.ToList()` | Verify the second `.ToList()` operates on the already-materialized page, not a re-query. |
+| `Desktop/.../ChatViewModel.cs:741` `_messagesList.Where(...).ToList()` + `538,604,608,611` | O(transcript) per event — acceptable only if transcript window is bounded (`ChatTranscriptScrollEngine` paging); verify no full-history scans on the reload path. |
+| `Desktop/.../ChatComposerViewModel.cs:365,782`, `ChatMessageModel.cs:202-203`, `EmojiPickerViewModel.cs:106`, `EmojiCatalogService.cs:83,326`, `ChatComposer.axaml.cs:210`, `RelayedAttachmentBatchResult.cs:15,19` | Bounded UI/model snapshots — drop unless a caller passes unbounded input. |
+| `Simulator/Program.cs:24` `.GetAwaiter().GetResult()` | Deliberate `[STAThread]` sync-over-async fix (`73d4d81a`) — dispositioned, do not flag. |
+| `new ConcurrentDictionary` / `Channel.CreateUnbounded` in added production code | **Zero hits** — but the *pattern* matters: any cache/keyed dictionary added in this range must state its bound (cf. the unbounded-avatar-cache fix in the group-polish plan). Verify during slice scans. |
+
 ### other greps that came back clean
 
 - `#pragma`, `TODO`/`HACK`/`FIXME`, in-code QMS tags (`Implements DEP-`, `Req:`): **zero hits** in added code.
+- Onion `using`-direction: **zero** added `using` directives crossing inner→outer layer
+  boundaries (Domain/Application/Apps adding Infrastructure, EF Core, Avalonia, gRPC,
+  Npgsql). Do not re-scan; boundary violations, if any, are *semantic* — see
+  § Architecture & capability delta.
+- Identifier-bearing `Log{Trace|Debug|Information}` templates in added
+  Relay/Infrastructure code: **zero hits** (`INV-RELAY-PRIVACY-CLAMP` holds at the diff
+  level — verifier still confirms the floor is actually applied at composition).
 - `= null` defaults: all hits are optional value parameters in test doubles / options
   records, not required-dependency evasion (rule 1 clear at diff level — still spot-check
   `TestRelayServer` / `TestNetworkTopology` ctor defaults during SL-9).
+- Spec-register added lines: zero `SYS-*`/`DEP-*`/`HAZ-*` entries missing `[Verify:]`.
+  **Correction:** `HAZ-*` entries do not carry `[Verify:]` (risk ratings, not
+  verifications) — do not flag their absence; check `[Control:]` on SYS/DEP entries only.
+- Generated-file noise excluded from review: `*.Designer.cs` migrations, `*.csproj`,
+  `.sln`.
 
 ### high-churn files (touched by ≥4 commits — thrash/fragile-seam indicators)
 
@@ -119,6 +167,76 @@ flags only matter if they mask real behavior.
 `docker-compose.yml` (5), `Program.cs` (5), `Relay/Design.md` (5), `ServeEnvBinder.cs` (5),
 `ChatTranscriptView.axaml(.cs)` (5), `TestDoubles.cs` (5). Deleted docs excluded (see § Excluded noise).
 → Prioritize these inside their slices; repeated rework signals a fragile seam.
+
+## Architecture & capability delta (mechanical — already run)
+
+### Port-surface delta (public members added on inward port interfaces)
+
+Each addition is an under-spec candidate (must trace to `DEP-*`/`INV-*`/Design.md) AND an
+interface-segregation candidate (`DEC-RELAY-SIGNING-KEY-PORT` precedent — narrow ports):
+
+| Interface | New members | Owning slice / check |
+|---|---|---|
+| `Domain/Delivery/Ports/IPendingMailboxRegistrationRepository` | +1 | SL-2/SL-10: implemented in **both** Sqlite+Postgres? Covered by shared contract suite (`DEC-PG-CONTRACT-PARITY-VERIFICATION`)? |
+| `Application/Hosting/IStunResponderPort` | +2 | SL-3: justified by STUN adapter or fattened port? |
+| `Application/Hosting/IRelayOpsSnapshot` | +1 | SL-1: counter has a real `Interlocked` source (`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`)? |
+| `Application/Hosting/ILifecycleHandle` | +1 | SL-2 |
+| `Application/Ports/IGroupWireCodec` | +2 | SL-4: avatar/description codec members — placement vs `INV-PAYLOAD-OPACITY` |
+| `Relay/Adapters/Hosting/IHostLifetimePort`, `IEnvVarSource` | +2/+1 | SL-1 |
+| `Desktop/.../IChatComposerViewModelFactory`, `IEmojiCatalogService` | +1/+1 | SL-6 |
+
+### New operator/config surface (under-spec trace target)
+
+~30 new `PERCOLATOR_RELAY__*` env keys across families `LIMITS__*` (Kestrel bounds),
+`POLICY__*` (quotas/TTL), `BLOBS__*`, `POSTGRES__*`, `SECRETS__*`, `MIGRATIONPOLICY`,
+`FEATURES`, `BLOBROOT`. Each key must: (a) be bound by one of the six named binders
+(`INV-RELAY-ENV-ONLY-CONFIG`), (b) fail closed when malformed, (c) appear in
+`.env.example`/`Deploy/README.md` + `Percolator.Relay/Design.md` scope. A bound-but-
+undocumented or undocumented-and-unbound key is a finding. Same treatment for the new
+CLI verbs (`admin registrations <list|approve|reject|block>`,
+`init`/`identity`/`migrate`/`healthcheck`) vs `INV-RELAY-COLDPATH-VERBS`.
+
+### Semantic boundary checks (not greppable — do during slices)
+
+- Port signatures must exchange domain VOs/aggregates only — never EF entities, wire
+  DTOs, `DbContext`, `byte[]` where a VO exists (`INV-PURE-DOMAIN-PORTS`, `REPO-005`,
+  `INV-DOMAIN-VALUE-TYPES`).
+- Read models returned to Desktop must be flat DTOs from `*QueryService` — no domain
+  aggregate or repository type reaches a ViewModel (`INV-CQRS-SEPARATION`, `VM-006`).
+- New events: `IApplicationEvent` vs `IDomainEvent` boundary — application events publish
+  post-commit from services, domain events drain from aggregates
+  (`INV-APP-EVENT-BUS-DECOUPLING`); the new `ChannelMessagesReadEvent`/
+  `ChannelDisappearingTimerChangedEvent`/`GroupAvatarChangedEvent`/`GroupDescriptionChangedEvent`
+  must sit on the correct side.
+- New `public` mutable members or public constructors on domain aggregates violate
+  `INV-AGGREGATE-ENCAPSULATION`/`INV-INTERNAL-REHYDRATION` — check added aggregate code
+  in SL-4/SL-5 diffs.
+
+## Seam contracts (Stage 1.5 — check drift, once)
+
+These sibling pairs are supposed to stay semantically aligned; drift is the finding:
+
+1. **`TestRelayServer` ↔ `ServeComposition`** (both churned 8–9×): the harness must
+   compose the *same* lifecycle steps/options as production or tests certify a fiction.
+   Diff `TestRelayServer`'s service registration block against `ServeComposition`'s —
+   any step/adapter/limit present in one and absent in the other needs justification.
+2. **Sqlite ↔ Postgres provider parity**: every new member on a shared repository port
+   (see port-surface delta) must exist in both providers with identical semantics and be
+   exercised by the shared contract test suite (`DEC-PG-CONTRACT-PARITY-VERIFICATION`).
+   Same for `InMemory*` adapters vs real adapters used in tests — an in-memory fake that
+   skips the real adapter's guard rails certifies nothing.
+3. **Lifecycle engine ↔ host ordering**: `Percolator.Application.Hosting` step
+   definitions vs `INV-RELAY-ORDERED-LIFECYCLE`'s fixed order — a step added in the
+   engine but placed wrong in `ServeComposition`'s order (or gated inside a step instead
+   of at inclusion) is a finding.
+4. **Migration ↔ entity parity**: every new entity property under
+   `Infrastructure.Sqlite`/`Postgres` persistence must appear in a migration of the same
+   provider (`INV-PG-RELAY-SCHEMA-PARITY`); a mapped-but-unmigrated column fails at
+   runtime, not compile time.
+5. **Spec ↔ reality**: register entries citing these features (`RH-001` canonical ports,
+   `RH-003/206` limiters, `RH-004/201/203/601` token hardening, `SYS-MEDIA-METADATA-SANITIZATION`)
+   must describe what HEAD actually does — an implemented-behavior/spec mismatch is an
+   under- or over-spec finding for SL-11.
 
 ---
 
@@ -141,6 +259,28 @@ From `.agents/skills/anti-shortcut-discipline/SKILL.md` (16 rules) + QMS princip
   facades (r16, `[REPO-001]`).
 - **Tests:** capability containment not `HaveCount(N)` (r12).
 - **QMS:** zero in-code requirement tags; requirement IDs live in spec registers only.
+
+**Privacy probes (run in every slice):**
+- New persisted columns/entities holding raw tokens, keys, or secrets (digest-at-rest
+  rules: `DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST`, `DEC-RELAY-DRAIN-TOKEN-DIGEST`,
+  `DEP-INFRA-RELAY-ROOT-SECRET-EXCLUSION`).
+- New wire DTO/proto/envelope fields carrying sender identifiers or social-graph data
+  (`SYS-BLINDED-RELAY-ENVELOPES`, `HAZ-RELAY-HEADER-CORRELATION`).
+- In-memory caches/state keyed without persona where the data is persona-private — a
+  cross-persona leak across `SYS-ISOLATED-PERSONAS`/`UISS-007` session teardown.
+- New outbound fetches/connections to peer-supplied locations without the consent gate
+  (`SYS-UNTRUSTED-ENDPOINT-CONSENT`/`SSRF-DENIAL`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`).
+
+**Performance probes (run in every slice — flag only with a named unbounded input):**
+- `await` inside `foreach` over query results or member lists where the count is
+  caller-influenced (N+1 on a reload/send hot path).
+- New filtered/sorted columns without an index in the same migration (`REPO-006` —
+  e.g. `expires_at_utc` precedent is *indexed*).
+- O(collection) rebuild/`.ToList()` executed per event on UI-bound paths
+  (`ChatViewModel` reload path is the known hotspot).
+- New caches/registries/dictionaries without a stated bound (unbounded-growth class —
+  the avatar-cache LRU is the precedent finding).
+- Blocking on async (`.Result`/`.Wait()`/`GetResult()`) outside `Main` composition.
 
 ### Card D — Desktop (`Percolator.Desktop`, `*.Desktop.Tests`, `*.Desktop.Generators`)
 
@@ -321,7 +461,15 @@ From `.agents/skills/anti-shortcut-discipline/SKILL.md` (16 rules) + QMS princip
   `deployable-requirements-spec.md`.
 - 3-tier symbol rule: zero code symbols in `SYS-*`; inward port interfaces only in `DEP-*`;
   concrete design details only in `Design.md`. Check edits for leaked concrete symbols,
-  missing `[Verify:]`/`[Control:]` tags, unregistered hazards.
+  missing `[Verify:]`/`[Control:]` tags on `SYS-*`/`DEP-*` entries, unregistered hazards.
+- **`[Verify:]` does not apply to `HAZ-*`** — hazards carry risk ratings, not
+  verification methods. Only requirement rows need `[Verify:]`/`[Control:]`.
+- **Under-spec check:** every capability in § Architecture & capability delta (env keys,
+  verbs, port members) must trace to a `DEP-*`/`INV-*`/Design.md line. Missing trace =
+  under-spec finding.
+- **Over-spec check:** requirement text asserting *mechanism* rather than *outcome* in
+  `SYS-*`, duplicated/conflicting constraints across registers, or requirements
+  impossible to verify as written.
 
 ---
 
@@ -343,7 +491,10 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
   base64 tolerance, TOCTOU on secret paths); `RelayOpsSummaryLogger` vs
   `INV-RELAY-PRIVACY-CLAMP`/`DEC-RELAY-INMEMORY-ONLY-TELEMETRY`; Dockerfile/compose/
   `Deploy/` vs `DEC-RELAY-PINNED-IMAGE-DIGESTS` (digest pins, non-root, secrets-init
-  staging, `e880c1be` dev auto-registration must stay dev-only).
+  staging, `e880c1be` dev auto-registration must stay dev-only); every new
+  `PERCOLATOR_RELAY__*` key bound by a named binder + documented in
+  `.env.example`/`Deploy/` + Design.md (see § capability delta — unbound or undocumented
+  keys are findings).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
@@ -356,7 +507,9 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
 - **Cards:** U, A, I, R (`INV-RELAY-PENDING-BOUND`), T
 - **Focus:** bounded backlog + TTL pruner vs `INV-RELAY-PENDING-BOUND` (latch semantics —
   `Approved`/`Rejected`/`Blocked` must survive sweeps; `requested_at_utc` immutable);
-  `PostgresPendingMailboxRegistrationRepository.cs:80` `while (true)` loop; moderation
+  `PostgresPendingMailboxRegistrationRepository.cs:80` `while (true)` loop;
+  new `IPendingMailboxRegistrationRepository` member must exist in both providers +
+  shared contract suite (seam contract 2); moderation
   decision write path vs `SYS-SEALED-SENDER-CAPABILITY-GATING`/`HAZ-RELAY-IDENTITY-SQUAT`;
   pruner/`RelayOpsSummaryLogger` `while (!stoppingToken)` loops have `_timeProvider`
   delays — confirm bounded batch + no spin on error path.
@@ -428,7 +581,10 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
   fixes (`13a529a5`, `3ec7e9e4`, `b51b0dbc`, `1aff8f3f`, `e304a34e`) — verify the theme/
   selector fixes are structural, not patched-over; `ChatComposerViewModelFactory`
   `IServiceProvider` seam vs `[VM-009]`; `dc29d673`-adjacent marshaling in
-  `PersonaNodeFacade` consumers; `[VM-010]`/`[VM-011]` on the new test suites.
+  `PersonaNodeFacade` consumers; `[VM-010]`/`[VM-011]` on the new test suites;
+  O(transcript) `.ToList()` sweeps in `ChatViewModel.cs:538,604,608,611,741` (bounded
+  window only — pre-audit table); any new cache keyed without persona vs
+  `UISS-007`/`SYS-ISOLATED-PERSONAS`.
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
@@ -497,8 +653,10 @@ for its diff; the file counts below are net diff coverage. Stage-1 flags go unde
 - **Cards:** Q
 - **Focus:** new/changed entries keep the 3-tier symbol rule (no code symbols in `SYS-*`);
   `RH-*` hardening items cited by commit subjects (RH-001/003/004/201/203/206/210/401/402/601)
-  trace to real register entries; new hazards carry `[Verify:]`/`[Control:]` and
-  risk-benefit dispositions.
+  trace to real register entries; `SYS-*`/`DEP-*` additions carry `[Verify:]`/`[Control:]`;
+  new hazards carry risk ratings + dispositions (hazards don't carry `[Verify:]`);
+  every capability in § Architecture & capability delta traces to a register/Design line;
+  spec claims match HEAD behavior (seam contract 5).
 - **Candidates:** _none yet_
 - **Disproven:** _none yet_
 
