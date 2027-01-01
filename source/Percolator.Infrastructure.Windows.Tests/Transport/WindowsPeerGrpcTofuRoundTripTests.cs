@@ -94,7 +94,8 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
     }
 
     [Test]
-    public async Task KestrelPeerTransportServer_WithWindowsSChannelProvider_SuccessfullyCompletesTls13HandshakeAndGrpcCall()
+    [CancelAfter(30_000)]
+    public async Task KestrelPeerTransportServer_WithWindowsSChannelProvider_SuccessfullyCompletesTls13HandshakeAndGrpcCall(CancellationToken cancellationToken)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
@@ -152,7 +153,7 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
             Payload = ByteString.CopyFrom(new byte[] { 0x01, 0x02, 0x03 })
         };
 
-        var response = await client.EnqueueMailboxAsync(request);
+        var response = await client.EnqueueMailboxAsync(request).ResponseAsync.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
 
         response.Should().NotBeNull();
         response.Success.Should().BeTrue();

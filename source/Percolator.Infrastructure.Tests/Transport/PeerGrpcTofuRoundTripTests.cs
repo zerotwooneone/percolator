@@ -85,7 +85,8 @@ public sealed class PeerGrpcTofuRoundTripTests
     }
 
     [Test]
-    public async Task KestrelPeerTransportServer_AcceptsClientConnectionOverTofuTls13()
+    [CancelAfter(30_000)]
+    public async Task KestrelPeerTransportServer_AcceptsClientConnectionOverTofuTls13(CancellationToken cancellationToken)
     {
         var services = new ServiceCollection();
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
@@ -136,7 +137,7 @@ public sealed class PeerGrpcTofuRoundTripTests
             Payload = ByteString.CopyFrom(new byte[] { 0x01, 0x02, 0x03 })
         };
 
-        var response = await client.EnqueueMailboxAsync(request);
+        var response = await client.EnqueueMailboxAsync(request).ResponseAsync.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
 
         response.Should().NotBeNull();
         response.Success.Should().BeTrue();
