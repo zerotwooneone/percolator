@@ -37,7 +37,6 @@ public sealed class AddConnectionDialogViewModelTests
     private Mock<IDialogService> _mockDialogService = null!;
     private FakeClipboardService _fakeClipboardService = null!;
     private Mock<IPersonaDirectory> _mockPersonaDirectory = null!;
-    private FakeConversationStateService _fakeConversationService = null!;
     private Mock<IRelayStateService> _mockRelayStateService = null!;
 
     private PublicIdentityId _testPersonaId;
@@ -57,7 +56,6 @@ public sealed class AddConnectionDialogViewModelTests
         _mockDialogService = new Mock<IDialogService>(MockBehavior.Strict);
         _fakeClipboardService = new FakeClipboardService();
         _mockPersonaDirectory = new Mock<IPersonaDirectory>(MockBehavior.Strict);
-        _fakeConversationService = new FakeConversationStateService();
         _mockRelayStateService = new Mock<IRelayStateService>(MockBehavior.Strict);
 
         _testPersonaId = PublicIdentityId.New();
@@ -91,11 +89,6 @@ public sealed class AddConnectionDialogViewModelTests
             .Callback(() => _dialogResult = new AddConnectionDialogResult(OutboundConnectionStatus.Cancelled));
     }
 
-    [TearDown]
-    public void TearDown()
-    {
-        _fakeConversationService.Dispose();
-    }
 
     private AddConnectionDialogViewModel CreateViewModel(bool initializeWithPersona = true)
     {
@@ -121,7 +114,6 @@ public sealed class AddConnectionDialogViewModelTests
             _mockDialogService.Object,
             _fakeClipboardService,
             _mockPersonaDirectory.Object,
-            _fakeConversationService,
             _mockRelayStateService.Object,
             NullLogger<AddConnectionDialogViewModel>.Instance,
             TimeProvider.System);
@@ -140,59 +132,55 @@ public sealed class AddConnectionDialogViewModelTests
         Action act0 = () => new AddConnectionDialogViewModel(
             null!, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act1 = () => new AddConnectionDialogViewModel(
             contextMock.Object, null!, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act2 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, null!, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act3 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, null!,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act4 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             null!, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act4b = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, null!, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act5 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, null!, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act6 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, null!,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act7 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            null!, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            null!, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, time);
         Action act8 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, null!, _fakeConversationService, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, null!, _mockRelayStateService.Object, logger, time);
         Action act9 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, null!, _mockRelayStateService.Object, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, null!, logger, time);
         Action act10 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, null!, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, null!, time);
         Action act11 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, null!);
-        Action act12 = () => new AddConnectionDialogViewModel(
-            contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _mockRelayStateService.Object, logger, null!);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
@@ -207,7 +195,6 @@ public sealed class AddConnectionDialogViewModelTests
         act9.Should().Throw<ArgumentNullException>();
         act10.Should().Throw<ArgumentNullException>();
         act11.Should().Throw<ArgumentNullException>();
-        act12.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -351,8 +338,9 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.PendingOffline);
         _dialogResult.PeerId.Should().Be(_testInvitationPayload.IdentityId);
         _dialogResult.Invitation.Should().Be(_testInvitationPayload);
-        vm.ErrorMessage.Should().BeNull("failing the fast offline probe stages background retry without UI error");
-        _fakeConversationService.StagedPending.Should().ContainSingle(p => p.PeerId == _testInvitationPayload.IdentityId);
+        vm.ErrorMessage.Should().BeNull("failing the fast offline probe must not surface a UI error");
+        // The pending row is persisted by OutboundConnectionWorkflow and surfaced via
+        // DirectChannelCreatedEvent — the dialog no longer stages a volatile row.
     }
 
     [Test]

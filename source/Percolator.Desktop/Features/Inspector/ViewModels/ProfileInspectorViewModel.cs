@@ -524,13 +524,11 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         if (persona == null || !channelId.IsValid) return;
         if (Group is not null && !Group.IsLocalPersonaAdmin) return;
 
-        // Seconds == 0 is the "Off" preset — the domain normalizes null/0 to disabled.
-        uint? seconds = option.Seconds == 0 ? null : option.Seconds;
         var result = Group is not null
             ? await _actions.SetGroupDisappearingTimerAsync(
-                channelId, persona.IdentityId, seconds, CancellationToken.None).ConfigureAwait(true)
+                channelId, persona.IdentityId, option.Seconds, CancellationToken.None).ConfigureAwait(true)
             : await _actions.SetDisappearingTimerAsync(
-                channelId, seconds, CancellationToken.None).ConfigureAwait(true);
+                channelId, option.Seconds, CancellationToken.None).ConfigureAwait(true);
         ErrorMessage = result.IsFailure ? result.Error.Description : null;
     }
 

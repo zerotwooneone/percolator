@@ -50,7 +50,7 @@ public sealed class ConversationStateServiceTests
     private ActivePersonaModel _personaModel = null!;
     private PublicIdentityId _peerId;
     private PublicIdentityId _relayId;
-    private OutboundPendingConnectionModel _pendingModel = null!;
+    private ChannelId _pendingChannelId;
 
     [SetUp]
     public void SetUp()
@@ -104,19 +104,7 @@ public sealed class ConversationStateServiceTests
                 It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
 
-        var payload = new PeerInvitationPayload(
-            _peerId,
-            IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Parse("127.0.0.1:5100"),
-            IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray()));
-
-        _pendingModel = new OutboundPendingConnectionModel(
-            _personaId,
-            _peerId,
-            "Bob Offline",
-            payload,
-            _relayId,
-            _timeProvider.GetUtcNow());
+        _pendingChannelId = ChannelId.DeterministicForDirect(_personaId, _peerId, _relayId);
     }
 
     [TearDown]
@@ -355,47 +343,38 @@ public sealed class ConversationStateServiceTests
     }
 
     [Test]
-    public void StagePendingOutbound_AddsConversationWithPendingStatus()
-    {
-        using var service = CreateService();
-
-        service.StagePendingOutbound(_pendingModel);
-
-        service.Conversations.Should().ContainSingle();
-        var conv = service.Conversations.First();
-        conv.PeerOrGroupId.Should().Be(_peerId);
-        conv.DisplayName.Should().Be("Bob Offline");
-        conv.IsPendingOutbound.Should().BeTrue();
-        conv.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Pending);
-        conv.RelayId.Should().Be(_relayId);
-        service.IsPending(_peerId).Should().BeTrue();
-    }
-
-    [Test]
-    public void CancelOutboundRequest_RemovesPendingItem()
-    {
-        using var service = CreateService();
-        service.StagePendingOutbound(_pendingModel);
-
-        service.CancelOutboundRequest(_peerId);
-
-        service.Conversations.Should().BeEmpty();
-        service.IsPending(_peerId).Should().BeFalse();
-    }
-
-    [Test]
     public async Task DirectChannelActivatedEvent_TransitionsPendingConversationToConnected()
     {
         // Suppress the ctor's fire-and-forget load so this test's loads are deterministic.
         _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
+        // The persisted PendingAcceptance channel surfaces as a pending row via the
+        // query service — no volatile staging row exists anymore.
+        var channelId = _pendingChannelId;
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel>
+            {
+                new(channelId,
+                    ConversationChannelKind.Direct,
+                    _peerId,
+                    "Bob Offline",
+                    "Waiting for peer to accept connection request.",
+                    (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                    0,
+                    _peerId,
+                    IsPendingAcceptance: true,
+                    RelayEndpoint: "127.0.0.1:5100",
+                    RelayIdentityId: _relayId)
+            });
         using var service = CreateService();
-        // Establish the active persona so the event handler accepts owner-scoped events.
         await service.LoadConversationsForPersonaAsync(_personaId);
-        service.StagePendingOutbound(_pendingModel);
+
+        var pending = service.Conversations.Should().ContainSingle().Subject;
+        pending.IsPendingOutbound.Should().BeTrue();
+        pending.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Pending);
 
         // Once the channel activates it is persisted, so the post-event reload surfaces
         // it through the query service rather than the staged pending placeholder.
-        var channelId = ChannelId.New();
         _conversationQueryMock
             .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ConversationSummaryReadModel>

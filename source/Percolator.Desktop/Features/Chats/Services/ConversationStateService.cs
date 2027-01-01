@@ -148,10 +148,10 @@ public sealed class ConversationStateService : IConversationStateService
                     {
                         lock (_lock)
                         {
-                            var match = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == evt.RemotePeerId && c.IsPendingOutbound);
+                            var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId && c.IsPendingOutbound);
                             if (match != null)
                             {
-                                _logger.LogInformation("Transitioning pending conversation for peer {PeerId} to Connected on DirectChannelActivatedEvent", evt.RemotePeerId);
+                                _logger.LogInformation("Transitioning pending conversation {ChannelId} to Connected on DirectChannelActivatedEvent", evt.ChannelId);
                                 match.IsPendingOutbound = false;
                                 match.DeliveryStatus = ConversationDeliveryStatus.Connected;
                                 match.LastMessageSnippet = "Connected.";
@@ -468,22 +468,12 @@ public sealed class ConversationStateService : IConversationStateService
                                 lastMessageSnippet: conv.LastMessageSnippet,
                                 lastActivityUtc: DateTimeOffset.FromUnixTimeMilliseconds((long)conv.LastActivityTimestampUnixMs),
                                 unreadCount: conv.UnreadCount,
-                                isPendingOutbound: false,
+                                isPendingOutbound: conv.IsPendingAcceptance,
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
                                 avatarHash: conv.AvatarHash,
                                 avatarBytes: avatarByPeer.GetValueOrDefault(peerId),
                                 isMuted: mutedChannels.Contains(conv.ChannelId)));
                         }
-    
-                        // Preserve existing pending outbound items that haven't established connection yet
-                        foreach (var pending in _conversationsList.Where(c => c.IsPendingOutbound))
-                        {
-                            if (!desired.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
-                            {
-                                desired.Add(pending);
-                            }
-                        }
-    
                         ObservableListDiff.SyncInPlace(
                             _conversationsList,
                             desired,
@@ -644,70 +634,6 @@ public sealed class ConversationStateService : IConversationStateService
 
         oldCts.Cancel();
         oldCts.Dispose();
-    }
-
-    public void StagePendingOutbound(OutboundPendingConnectionModel model)
-    {
-        ArgumentNullException.ThrowIfNull(model);
-        if (_disposed) return;
-
-        OnUiThread.Post(() =>
-        {
-            lock (_lock)
-            {
-                var existing = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == model.PeerId);
-                if (existing != null)
-                {
-                    _logger.LogInformation("Peer {PeerId} is already in conversation directory; updating status to Pending", model.PeerId);
-                    existing.IsPendingOutbound = true;
-                    existing.DeliveryStatus = ConversationDeliveryStatus.Pending;
-                    existing.LastMessageSnippet = "Waiting for peer to accept connection request.";
-                }
-                else
-                {
-                    _logger.LogInformation("Staging offline peer {PeerId} ({DisplayName}) as pending outbound conversation", model.PeerId, model.DisplayName);
-                    var summary = new ConversationSummaryModel(
-                        conversationId: null,
-                        peerOrGroupId: model.PeerId,
-                        displayName: model.DisplayName,
-                        kind: ConversationChannelKind.Direct,
-                        relayId: model.RelayIdentityId,
-                        lastMessageSnippet: "Waiting for peer to accept connection request.",
-                        lastActivityUtc: model.InitiatedAtUtc,
-                        unreadCount: 0,
-                        isPendingOutbound: true,
-                        deliveryStatus: ConversationDeliveryStatus.Pending);
-
-                    _conversationsList.Add(summary);
-                }
-            }
-        });
-    }
-
-    public void CancelOutboundRequest(PublicIdentityId peerId)
-    {
-        if (_disposed) return;
-
-        OnUiThread.Post(() =>
-        {
-            lock (_lock)
-            {
-                var existing = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == peerId && c.IsPendingOutbound);
-                if (existing != null)
-                {
-                    _logger.LogInformation("Removing pending outbound conversation for peer {PeerId} on cancellation", peerId);
-                    _conversationsList.Remove(existing);
-                }
-            }
-        });
-    }
-
-    public bool IsPending(PublicIdentityId peerId)
-    {
-        lock (_lock)
-        {
-            return _conversationsList.Any(c => c.PeerOrGroupId == peerId && c.IsPendingOutbound);
-        }
     }
 
     public void RegisterDirectConversation(PublicIdentityId peerId, string displayName, ChannelId? channelId = null)
