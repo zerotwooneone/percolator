@@ -968,13 +968,24 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             {
                 if (msg.Id != targetMessage.Id &&
                     msg.AuthorId == context.RecipientIdentityId &&
-                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
+                    (msg.OrderingTimestampUnixMs < targetMessage.OrderingTimestampUnixMs ||
+                     (msg.OrderingTimestampUnixMs == targetMessage.OrderingTimestampUnixMs &&
+                      msg.Id.CompareTo(targetMessage.Id) <= 0)) &&
                     msg.ReadAtUnixMs is null)
                 {
                     msg.MarkAsRead(effectiveReadMs);
                     await _chatRepo.UpdateAsync(msg, ct).ConfigureAwait(false);
                 }
             }
+
+            // Inbound receipt mutated transcript state — publish so UI unread badges /
+            // transcript views refresh without waiting for the next local action.
+            await _eventPublisher.PublishAsync(new ChannelMessagesReadEvent(
+                context.ChannelId,
+                dto.UpToPayloadId,
+                _timeProvider.UtcNow,
+                context.RecipientIdentityId,
+                context.SenderIdentityId), ct).ConfigureAwait(false);
         }
 
         return DomainResult.Success();
@@ -1017,13 +1028,24 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             {
                 if (msg.Id != targetMessage.Id &&
                     msg.AuthorId == context.RecipientIdentityId &&
-                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
+                    (msg.OrderingTimestampUnixMs < targetMessage.OrderingTimestampUnixMs ||
+                     (msg.OrderingTimestampUnixMs == targetMessage.OrderingTimestampUnixMs &&
+                      msg.Id.CompareTo(targetMessage.Id) <= 0)) &&
                     msg.DeliveredAtUnixMs is null)
                 {
                     msg.MarkAsDelivered(effectiveDeliveredMs);
                     await _chatRepo.UpdateAsync(msg, ct).ConfigureAwait(false);
                 }
             }
+
+            // Delivery receipts mutate the same transcript state the UI watches —
+            // ChannelMessagesReadEvent already drives the transcript/unread refresh.
+            await _eventPublisher.PublishAsync(new ChannelMessagesReadEvent(
+                context.ChannelId,
+                dto.UpToPayloadId,
+                _timeProvider.UtcNow,
+                context.RecipientIdentityId,
+                context.SenderIdentityId), ct).ConfigureAwait(false);
         }
 
         return DomainResult.Success();

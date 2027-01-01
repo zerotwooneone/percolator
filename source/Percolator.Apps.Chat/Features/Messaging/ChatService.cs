@@ -508,7 +508,9 @@ public sealed class ChatService : IChatService
                 // ahead must not strand older-received messages unread.
                 if (msg.Id != targetMessage.Id &&
                     msg.AuthorId != command.ReaderId &&
-                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
+                    (msg.OrderingTimestampUnixMs < targetMessage.OrderingTimestampUnixMs ||
+                     (msg.OrderingTimestampUnixMs == targetMessage.OrderingTimestampUnixMs &&
+                      msg.Id.CompareTo(targetMessage.Id) <= 0)) &&
                     msg.ReadAtUnixMs is null)
                 {
                     msg.MarkAsRead(nowMs);
