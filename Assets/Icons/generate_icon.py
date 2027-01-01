@@ -5,139 +5,94 @@
 #     "pillow>=10.0.0",
 # ]
 # ///
-"""Generate a multi-size .ico (and optional 256x256 .png) icon for Percolator.
+"""Convert an image (e.g. PNG) into a multi-size Windows .ico file.
 
-Design: Lime green rounded rectangle with a white node-graph "P".
-Usage:  uv run generate_icon.py [output_path] [--no-png]
+Usage:  uv run generate_icon.py <input_image> [output_ico] [--sizes 16 24 32 48 64 128 256]
 """
 
 import argparse
+import sys
 from pathlib import Path
-from PIL import Image, ImageDraw
-
-RGBA = tuple[int, int, int, int]
-
-# High-resolution supersampled canvas for crisp anti-aliasing
-CANVAS_SIZE = 1024
+from PIL import Image
 
 # Standard Windows / Avalonia multi-frame icon sizes
-ICO_SIZES: list[tuple[int, int]] = [
-    (16, 16),
-    (24, 24),
-    (32, 32),
-    (48, 48),
-    (64, 64),
-    (128, 128),
-    (256, 256),
-]
-
-# Palette
-LIME_TOP: RGBA = (132, 232, 42, 255)      # #84E82A
-LIME_BOTTOM: RGBA = (76, 186, 20, 255)    # #4CBA14
-BORDER_COLOR: RGBA = (58, 148, 14, 255)   # #3A940E (keeps contrast on light taskbars)
-WHITE: RGBA = (255, 255, 255, 255)
+DEFAULT_ICO_SIZES: list[int] = [16, 24, 32, 48, 64, 128, 256]
+MAX_ICO_SIZE = 256
 
 
-def make_vertical_gradient(size: int, top: RGBA, bottom: RGBA) -> Image.Image:
-    """Create a vertical RGBA gradient via a 1xN strip stretched horizontally."""
-    strip = Image.new("RGBA", (1, size))
-    strip.putdata([
-        tuple(int(t + (b - t) * (y / (size - 1))) for t, b in zip(top, bottom))
-        for y in range(size)
-    ])
-    return strip.resize((size, size), Image.Resampling.NEAREST)
+def to_square_rgba(img: Image.Image) -> Image.Image:
+    """Convert image to RGBA and pad onto a transparent square canvas if non-square."""
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
+    if w == h:
+        return rgba
+
+    side = max(w, h)
+    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    canvas.paste(rgba, ((side - w) // 2, (side - h) // 2), rgba)
+    return canvas
 
 
-def render_icon(size: int = CANVAS_SIZE) -> Image.Image:
-    """Render the Percolator icon on a transparent RGBA canvas."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def convert_to_ico(input_path: Path, output_path: Path, sizes: list[int]) -> list[tuple[int, int]]:
+    """Convert input_path to a multi-size Windows .ico file at output_path."""
+    ico_sizes = [(s, s) for s in sorted(set(sizes))]
+    max_size = max(sizes)
 
-    # 1. Rounded rectangle mask + lime green gradient fill
-    margin = int(size * 0.04)
-    radius = int(size * 0.22)
-    bounds = (margin, margin, size - margin, size - margin)
+    with Image.open(input_path) as src:
+        master = to_square_rgba(src)
+        if master.width < max_size:
+            master = master.resize((max_size, max_size), Image.Resampling.LANCZOS)
 
-    mask = Image.new("L", (size, size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle(bounds, radius=radius, fill=255)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        master.save(output_path, format="ICO", sizes=ico_sizes)
 
-    gradient = make_vertical_gradient(size, LIME_TOP, LIME_BOTTOM)
-    img.paste(gradient, (0, 0), mask)
-
-    # Subtle outer border so the icon stays defined on light backgrounds
-    draw = ImageDraw.Draw(img)
-    border_width = max(2, int(size * 0.02))
-    draw.rounded_rectangle(bounds, radius=radius, outline=BORDER_COLOR, width=border_width)
-
-    # 2. White node diagram forming the letter "P"
-    # Normalized coordinates (x, y) in [0, 1]
-    nodes_norm: dict[str, tuple[float, float]] = {
-        "stem_bottom": (0.32, 0.78),
-        "stem_mid":    (0.32, 0.54),
-        "stem_top":    (0.32, 0.24),
-        "bowl_top":    (0.58, 0.24),
-        "bowl_apex":   (0.71, 0.39),
-        "bowl_bottom": (0.58, 0.54),
-    }
-
-    edges: list[tuple[str, str]] = [
-        ("stem_bottom", "stem_mid"),
-        ("stem_mid", "stem_top"),
-        ("stem_top", "bowl_top"),
-        ("bowl_top", "bowl_apex"),
-        ("bowl_apex", "bowl_bottom"),
-        ("bowl_bottom", "stem_mid"),
-    ]
-
-    nodes = {k: (x * size, y * size) for k, (x, y) in nodes_norm.items()}
-
-    # Draw edges first
-    edge_width = max(2, int(size * 0.055))
-    for a, b in edges:
-        draw.line([nodes[a], nodes[b]], fill=WHITE, width=edge_width)
-
-    # Draw nodes on top (circles larger than the edges so the graph reads clearly)
-    node_radius = size * 0.068
-    for x, y in nodes.values():
-        bbox = (x - node_radius, y - node_radius, x + node_radius, y + node_radius)
-        draw.ellipse(bbox, fill=WHITE)
-
-    return img
+    return ico_sizes
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate a multi-size .ico (and optional 256x256 .png) for Percolator."
+        description="Convert an image (PNG, etc.) into a multi-size Windows .ico file."
+    )
+    parser.add_argument(
+        "input",
+        type=Path,
+        help="Input image file path (e.g. icon.png)",
     )
     parser.add_argument(
         "output",
         nargs="?",
         type=Path,
-        default=Path("app.ico"),
-        help="Output .ico file path (default: app.ico)",
+        default=None,
+        help="Output .ico file path (default: <input_stem>.ico next to input)",
     )
     parser.add_argument(
-        "--no-png",
-        action="store_true",
-        help="Skip generating the companion 256x256 .png file",
+        "--sizes",
+        type=int,
+        nargs="+",
+        default=DEFAULT_ICO_SIZES,
+        help=f"Icon pixel sizes to include, 1..{MAX_ICO_SIZE} (default: {' '.join(map(str, DEFAULT_ICO_SIZES))})",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    out_ico: Path = args.output
-    out_ico.parent.mkdir(parents=True, exist_ok=True)
 
-    master = render_icon(CANVAS_SIZE)
-    master.save(out_ico, format="ICO", sizes=ICO_SIZES)
+    input_path: Path = args.input
+    if not input_path.is_file():
+        print(f"Error: input file not found: {input_path}", file=sys.stderr)
+        sys.exit(1)
 
-    if args.no_png:
-        print(f"Generated {out_ico} ({len(ICO_SIZES)} sizes)")
-    else:
-        out_png = out_ico.with_suffix(".png")
-        master.resize((256, 256), Image.Resampling.LANCZOS).save(out_png, format="PNG")
-        print(f"Generated {out_ico} ({len(ICO_SIZES)} sizes) and {out_png}")
+    for s in args.sizes:
+        if not (1 <= s <= MAX_ICO_SIZE):
+            print(f"Error: icon size must be between 1 and {MAX_ICO_SIZE}, got {s}", file=sys.stderr)
+            sys.exit(1)
+
+    output_path: Path = args.output if args.output is not None else input_path.with_suffix(".ico")
+    ico_sizes = convert_to_ico(input_path, output_path, args.sizes)
+
+    size_list = ", ".join(f"{w}x{h}" for w, h in ico_sizes)
+    print(f"Generated {output_path} ({len(ico_sizes)} sizes: {size_list})")
 
 
 if __name__ == "__main__":
