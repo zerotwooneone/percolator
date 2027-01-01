@@ -372,6 +372,37 @@ public sealed partial class ChatViewModel : ViewModelBase
             })
             .AddTo(ref Bag);
 
+        // History wipe must evict the whole transcript, not just the head window —
+        // backward-paginated rows live outside _headWindowIds and would otherwise
+        // linger after the clear.
+        eventSubscriber.ObserveEvent<ChannelHistoryClearedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                if (evt.ChannelId != _channelId)
+                {
+                    return;
+                }
+
+                lock (_lock)
+                {
+                    foreach (var vm in _messagesList)
+                    {
+                        vm.Dispose();
+                    }
+                    _messagesList.Clear();
+                    _modelsById.Clear();
+                    _headWindowIds.Clear();
+                    HasOlderMessages = false;
+                    _unreadDividerMessageId = null;
+                    _initialUnreadCount = 0;
+                    _unreadCountCaptured = false;
+                    _unreadDividerAnchored = false;
+                    SyncTranscriptRows();
+                }
+            })
+            .AddTo(ref Bag);
+
         // Per-channel composer resolved inside the channel's DI scope (SessionScopeFactory
         // pattern) — scoped deps (IChatService, IRelayedAttachmentUploadService) share the
         // channel lifetime and are disposed with the scope.
