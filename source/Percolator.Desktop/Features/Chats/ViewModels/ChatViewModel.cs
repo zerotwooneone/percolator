@@ -43,6 +43,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
+using Percolator.PluginSdk.Security;
 using R3;
 
 /// <summary>
@@ -1362,8 +1363,12 @@ public sealed partial class ChatViewModel : ViewModelBase
     {
         try
         {
-            return _relayStateService.Relays
-                .Any(r => relayEndpointUri.Contains(r.Endpoint.HostPort, StringComparison.OrdinalIgnoreCase));
+            var linkedRelays = _relayStateService.Relays
+                .Select(r => r.Endpoint)
+                .ToArray();
+            return TrustedEndpointValidator.Validate(
+                    relayEndpointUri, channelRelayEndpoint: null, linkedRelays)
+                == EndpointValidationResult.AllowedTrusted;
         }
         catch (Exception)
         {
