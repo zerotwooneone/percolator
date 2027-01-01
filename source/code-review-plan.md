@@ -28,46 +28,25 @@ independent unless noted. Every item is self-contained: location, why, exact
 change, verification. Two items remain **human decisions** (marked `⛔
 DECIDE`); all others are mechanical.
 
-### Pre-flight decisions
+### Pre-flight decisions (resolved)
 
-#### ⛔ DECIDE-1 — Postgres migration strategy (`Percolator.Infrastructure.Postgres/Migrations/`)
+#### ✅ DECIDE-1 — Postgres migrations: **squash, no backward compat**
 
-Context: 3 migrations exist (`InitialRelaySchema`, `AddMailboxCapabilityIdentityKey`,
-`AddRelayLedgerGroupProfileFields` — the latter scaffolded under EF 10.0.15 vs the
-repo's 11.0.15, and its Designer predates `identity_key`, i.e. a cross-branch merge
-artifact). `PercolatorRelayDbContextModelSnapshot.cs:19` `LastMigrationId` claims
-`AddMailboxCapabilityIdentityKey` while the model already contains the third
-migration's columns. `DecisionRegister.md` mandates a squashed initial migration.
+Human decision: *no users → no migration or backward compatibility needed.*
+Steps: delete the two incremental migration triplets (`*.cs`, `*.Designer.cs`
+for `AddMailboxCapabilityIdentityKey` and `AddRelayLedgerGroupProfileFields`);
+fold their `migrationBuilder` operations into `InitialRelaySchema`; regenerate
+`PercolatorRelayDbContextModelSnapshot`; run the Postgres integration fixture so
+`EnsureCreated`→migrate parity is verified. DBs may be dropped/recreated freely.
+**Corollary:** new columns (IMP-2b's `ApplicantIdentityKey`) are **non-nullable**
+— no need to accommodate pre-existing rows.
 
-- **Option A (default — do this unless the human says otherwise):** Postgres is
-  pre-production → squash. Steps: delete the two incremental migration triplets
-  (`*.cs`, `*.Designer.cs` for `AddMailboxCapabilityIdentityKey` and
-  `AddRelayLedgerGroupProfileFields`); fold their `migrationBuilder` operations
-  into `InitialRelaySchema`; regenerate `PercolatorRelayDbContextModelSnapshot`
-  via `dotnet ef migrations remove`/`add` or manual reconciliation; run the
-  Postgres integration fixture so `EnsureCreated`→migrate parity is verified.
-- **Option B:** live Postgres DBs exist → keep incremental migrations, amend the
-  DEC text, fix `LastMigrationId` and the `AddRelayLedgerGroupProfileFields`
-  Designer to reflect the post-merge model.
+#### ✅ DECIDE-2 — Swarm peer key: **rotate `EphemeralSwarmPeerId` on resume**
 
-**Ordering:** resolve before IMP-2 so `identity_key` doesn't stack a 4th migration
-on a broken snapshot.
-
-#### ⛔ DECIDE-2 — Swarm peer key persistence (`GrpcSwarmTrackerClient.cs:47`)
-
-Context: `_peerKeySeed` is a RAM-only `RandomNumberGenerator.GetBytes(32)`;
-`EphemeralSwarmPeerId` is persisted in `TransferSessionTransportContext`. After
-restart the derived `peer_key` changes → `SWARM_PEER_KEY_MISMATCH` on
-re-announce/unregister; orphaned relay slot until the 5-min TTL.
-
-- **Option A (default):** rotate `EphemeralSwarmPeerId` on resume — preserves
-  RAM-only ephemerality. In `ResumeTransferAsync`
-  (`FileTransferActionHandler.cs` ~:710), before re-announce: assign a fresh
-  `EphemeralSwarmPeerId` to `transportContext`, save it, announce under the new
-  id. Old slot orphans until TTL — acceptable, document it.
-- **Option B:** persist/derive the seed (e.g. store it in
-  `TransferSessionTransportContext` or HKDF it from a vault secret) so
-  `peer_key` survives restart and the old slot stays owned.
+In `ResumeTransferAsync` (`FileTransferActionHandler.cs` ~:710), before
+re-announce: assign `EphemeralSwarmPeerId.Generate()` to
+`transportContext.EphemeralPeerId`, save it, announce under the new id. Old slot
+orphans until the 5-min TTL — accepted; document it.
 
 ### Batch 1 — unambiguous security & relay (T1 + T2)
 
@@ -82,9 +61,11 @@ checks anywhere.**
   - **Why:** auto-fires on `GroupRosterSynchronizedApplicationEvent` with zero
     user interaction; dials a remote-admin-controlled URI.
   - **Change:** in `GetGroupAvatarBytesAsync` after deserializing `reference`:
-    resolve the group's channel (`IChannelRepository.GetGroupByIdAsync(channelId)`)
-    for `channelRelayEndpoint` and the owner id; `linkedRelays` =
-    `_relayDirectory.ListAsync(t)` entries where
+    `channelRelayEndpoint` = `(await IChannelRepository.GetGroupByIdAsync(channelId, t))?.RelayEndpoint`
+    (`GroupChannel` exposes `RelayEndpoint`/`RelayIdentityId`); owner id =
+    `_currentPersonaService.CurrentPersona.IdentityId` (inject
+    `ICurrentPersonaService`, `Percolator.Desktop.Common.Services`);
+    `linkedRelays` = `_relayDirectory.ListAsync(t)` entries where
     `LinkedOwnerIdentityIds.Contains(ownerId)` → `.Endpoint` (same pattern as
     `ChatPayloadHandler.ValidatePeerEndpointAsync` ~:140-172). Call
     `TrustedEndpointValidator.Validate(reference.Value.RelayEndpointUri, ...)`;
@@ -143,12 +124,14 @@ checks anywhere.**
   - **Why:** `_inboundBytesLimiter.TryConsumeAsync` is charged per-destination in
     a loop; first exhausted destination aborts, earlier ones stay charged for
     bytes never enqueued.
-  - **Change:** make charging atomic. Add `TryConsumeBatchAsync` to
-    `IAuthenticatedMemberRateLimiter` (`Percolator.Domain/Delivery/Ports/`) that
-    takes `IReadOnlyDictionary<PublicIdentityId,long> costs` + operation and
-    checks **all** budgets before committing any; implement in
-    `InMemoryAuthenticatedMemberRateLimiter` under its lock. Endpoint calls it
-    once with `inboundCost`.
+  - **Change:** make charging atomic. Add to
+    `IAuthenticatedMemberRateLimiter` (`Percolator.Domain/Delivery/Ports/IAuthenticatedMemberRateLimiter.cs`):
+    `Task<bool> TryConsumeBatchAsync(IReadOnlyDictionary<PublicIdentityId, long> costs, string operation, CancellationToken ct = default);`
+    — checks **all** budgets before committing any; implement in
+    `Percolator.Infrastructure/Transport/InMemoryAuthenticatedMemberRateLimiter.cs`
+    under its existing lock. In `UnauthenticatedDeliveryEndpoint` keep the
+    `inboundCost` dictionary build, then call `TryConsumeBatchAsync(inboundCost,
+    "inbound.bytes", ct)` once.
   - **Verify:** limiter unit tests — one exhausted member → no member charged;
     endpoint test — second destination saturated → first destination's
     `inbound.bytes` unchanged.
@@ -211,8 +194,8 @@ checks anywhere.**
   `Percolator.Domain/Delivery/Hosting/PendingMailboxRegistration.cs`
   — approval bound to ACI only (`HAZ-RELAY-IDENTITY-SQUAT`).
   - **Change (all five places in one commit):**
-    1. `PendingMailboxRegistration` record: add `IdentityKey? ApplicantIdentityKey`
-       (nullable for pre-existing rows).
+    1. `PendingMailboxRegistration` record: add `IdentityKey ApplicantIdentityKey`
+       (**non-nullable** — no users/backward-compat needed per DECIDE-1).
     2. `PendingMailboxRegistrationEntity` in **both**
        `Percolator.Infrastructure.Sqlite/Persistence/Entities/RelayEntities.cs:42`
        and `Percolator.Infrastructure.Postgres/Persistence/Entities/RelayEntities.cs:42`:
@@ -230,6 +213,10 @@ checks anywhere.**
        `DeleteByApplicantAsync` (currently unexercised on both providers — the
        contract-parity gap; run against Sqlite + Postgres per
        `DEC-PG-CONTRACT-PARITY-VERIFICATION`).
+    - Port reference: `IPendingMailboxRegistrationRepository`
+      (`Percolator.Domain/Delivery/Ports/`) — the pending row is written via
+      `SaveAsync(PendingMailboxRegistration)`; adding the field to the record
+      flows through automatically once both entities map it.
   - **Verify:** contract suite on both providers; endpoint test — approved ACI +
     different `identity_key` + valid PoP → `PermissionDenied`.
 
@@ -259,11 +246,13 @@ checks anywhere.**
     `_messagesList`/`_transcriptRows` after `ChannelHistoryClearedEvent`
     (`Percolator.Application/Connections/Events/ChannelHistoryClearedEvent.cs:11`).
   - **Change:** subscribe `eventSubscriber.ObserveEvent<ChannelHistoryClearedEvent>()`
-    (`.ObserveOnCurrentSynchronizationContext()`, `.AddTo(ref Bag)`): when
-    `evt.ChannelId == _channelId`, under `_lock` dispose + clear all
-    `_messagesList` entries not in the fresh snapshot — simplest correct form:
-    clear `_modelsById`/`_transcriptRows`/`_headWindowIds` entirely and let the
-    next head-window load repopulate; also reset `HasOlderMessages`.
+    (`.ObserveOnCurrentSynchronizationContext()`, `.AddTo(ref Bag)`;
+    `eventSubscriber` is already injected at ctor :241, the event is
+    `IApplicationEvent`): when `evt.ChannelId == _channelId`, under `_lock`
+    dispose + clear all `_messagesList` entries not in the fresh snapshot —
+    simplest correct form: clear `_modelsById`/`_transcriptRows`/`_headWindowIds`
+    entirely and let the next head-window load repopulate; also reset
+    `HasOlderMessages`.
   - **Verify:** `Percolator.Desktop.Tests` — scroll up ≥1 page, publish
     `ChannelHistoryClearedEvent`, assert transcript rows empty.
 - **IMP-3c [high]** `Percolator.Desktop/Features/Chats/ViewModels/ChatsSidebarViewModel.cs:52,543-570`
@@ -312,13 +301,11 @@ checks anywhere.**
   - **Change:** after each successful receipt mutation, publish
     `new ChannelMessagesReadEvent(context.ChannelId, dto.UpToPayloadId,
     _timeProvider.UtcNow, context.RecipientIdentityId /* owner */,
-    context.SenderIdentityId /* reader */)` via `_eventPublisher`
-    (`Percolator.PluginSdk/Events/ChannelMessagesReadEvent.cs`). For the delivery
-    receipt at :1019 use the same event (read/delivered both map to transcript
-    refresh) or add a `ChannelMessagesDeliveredEvent` mirroring the record if a
-    distinct type is wanted — pick the simplest that the UI subscribes to: the
-    existing `ChannelMessagesReadEvent` already drives `_reloadCoordinator.
-    TriggerReload()`.
+    context.SenderIdentityId /* reader */)` via `_eventPublisher` — already
+    injected in `ChatPayloadHandler` (:48) and it's an `IApplicationEvent`.
+    For the delivery receipt at :1019 use the same event (read/delivered both
+    map to transcript refresh — the existing `ChannelMessagesReadEvent` already
+    drives `_reloadCoordinator.TriggerReload()`; no new event type needed).
   - **Verify:** ingress test — inbound read receipt → event published with
     correct owner/reader; sidebar/VM refresh observed.
 - **IMP-3f [high]** `ChatService.cs:169-196` (+`EditMessageAsync` ~:303,
@@ -326,26 +313,28 @@ checks anywhere.**
   (`DEC-OUTBOX-FIRST`).
   - **Change — take option (b), pre-outbox validation:** the egress failure
     point is `OutboundEgressPipeline.cs:131`
-    (`groupChannel?.RelayEndpoint == null → MISSING_RELAY_ENDPOINT`). Before
-    `_chatRepo.AddAsync(message)` in all three methods, resolve the channel
-    (`directChannel`/`groupChannel` already in scope) and fail with
+    (`groupChannel?.RelayEndpoint == null → MISSING_RELAY_ENDPOINT`). In
+    `SendMessageAsync`, `directChannel`/`groupChannel` are already resolved in
+    scope before `_chatRepo.AddAsync(message)` (~:169) — fail there with
     `DomainError("MISSING_RELAY_ENDPOINT", …)` when the channel has neither
-    `RelayEndpoint` nor `RelayIdentityId`. This removes the deterministic
-    failure case; residual async distribution failures still produce a persisted
-    outbox job — acceptable. Do **not** merely reorder `AddAsync` vs
-    `SendPayloadAsync`.
+    `RelayEndpoint` nor `RelayIdentityId`; same guard in `EditMessageAsync` and
+    `DeleteMessageAsync`. This removes the deterministic failure case; residual
+    async distribution failures still produce a persisted outbox job —
+    acceptable. Do **not** merely reorder `AddAsync` vs `SendPayloadAsync`.
   - **Verify:** send on a channel with no relay anchor → failure result, **no**
     transcript row persisted.
 
 ### Batch 4 — file transfer (T2, after DECIDE-2)
 
-- **IMP-4a [high]** `GrpcSwarmTrackerClient.cs:47` — per DECIDE-2. Option A:
-  rotate `EphemeralSwarmPeerId` inside `ResumeTransferAsync` before announce;
-  Option B: persist the seed alongside `EphemeralSwarmPeerId` in
-  `TransferSessionTransportContext`. Also fix `Unregister`'s swallowed
+- **IMP-4a [high]** `GrpcSwarmTrackerClient.cs:47` — per DECIDE-2 (rotate):
+  in `ResumeTransferAsync` (`FileTransferActionHandler.cs` ~:710), replace
+  `transportContext.EphemeralPeerId` with `EphemeralSwarmPeerId.Generate()`
+  (factory confirmed — `ApplicationValueObjects.cs`, used at :284) and persist
+  the updated context **before** `AnnounceAsync`; the stale slot expires at the
+  relay's 5-min TTL (accepted). Also fix `Unregister`'s swallowed
   `Removed=false` — surface it as a `LogWarning` at minimum.
   - **Verify:** transfer test — persist context, drop client (new seed), resume →
-    announce succeeds under fresh peer id (A) or same `peer_key` (B).
+    announce succeeds under the fresh peer id.
 - **IMP-4b [high]** `FileTransferActionHandler.cs:710-726` — Resumed persisted
   before fallible announce.
   - **Change:** move `await _sessionRepository.SaveSessionAsync(session, ct)`
@@ -357,11 +346,14 @@ checks anywhere.**
   blob on announce-fail.
   - **Change:** hoist `blobRef`/`manifestDist` outside the else block; in the
     `announceOutcome.IsFailure` branch, when the manifest was uploaded as a blob,
-    best-effort `await _relayBlobClient.DeleteBlobAsync(new Uri(blobRef.
-    RelayEndpointUri), blobRef.Id, ct)` — `IRelayBlobClient.DeleteBlobAsync`
-    exists (`Percolator.Application/Ports/IBlobStoragePorts.cs:25`); inject
-    `IRelayBlobClient` if not already present. Wrap in try/catch → `LogWarning`;
-    never mask the original announce error.
+    best-effort remote delete. `_blobStorage` is `IBlobStorageService` (PluginSdk
+    — no delete); the remote-delete port is `IRelayBlobClient.DeleteBlobAsync(Uri
+    relayUri, BlobId blobId, ct)` (`Percolator.Application/Ports/IBlobStoragePorts.cs:25`,
+    impl `Percolator.Infrastructure/Plugins/BlobStorage/RelayBlobClient.cs` —
+    already DI-registered): add a ctor param + `_relayBlobClient` field, call
+    `await _relayBlobClient.DeleteBlobAsync(new Uri(blobRef.RelayEndpointUri),
+    blobRef.Id, ct)` wrapped in try/catch → `LogWarning`; never mask the original
+    announce error.
   - **Verify:** announce-failure test → `DeleteBlobAsync` invoked with the blob id.
 
 ### Batch 5 — hygiene, QMS docs, test/harness (T3)
@@ -380,18 +372,20 @@ May run in parallel with batches 1–4 except where it touches batch-2 files.
   of the internal keys under compose.
 - **IMP-5c** `Percolator.Application/Hosting/RelayStartupWorkflow.cs:44,60` —
   exit-code contract.
-  - `:44`: add `catch (OperationCanceledException) when (ct.IsCancellationRequested)`
-    returning `DomainResult.Failure(new DomainError("OPERATION_CANCELLED", …))` —
-    add `public const string OperationCancelled = "OPERATION_CANCELLED";` to
-    `RelayLifecycleErrorCodes` (`Percolator.Application/Hosting/`); the existing
-    `ExitCodeMapper` arm matches the literal (`RelayHostErrorCodes.OperationCancelled`
-    = `"OPERATION_CANCELLED"` → `HostExitCode.Cancelled`).
+  - Add `public const string OperationCancelled = "OPERATION_CANCELLED";` to
+    `RelayLifecycleErrorCodes` (`Percolator.Application/Hosting/RelayLifecycleErrorCodes.cs`;
+    `ExitCodeMapper` already maps the `RelayHostErrorCodes.OperationCancelled`
+    literal → `HostExitCode.Cancelled`, so no mapper change needed).
+  - In `RunAsync`, insert **before** the `catch (Exception ex)` (~:44):
+    `catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    { stepResult = DomainResult.Failure(new DomainError(RelayLifecycleErrorCodes.OperationCancelled, "Startup cancelled.")); }`
   - `:60`: propagate `stepResult.Error.Code` instead of re-coding:
     `return DomainResult.Failure(new DomainError(stepResult.Error.Code,
     $"Startup step '{step.Name}' failed: {stepResult.Error.Description}"));` so
     `SecretParamsInvalid` reaches the `SecretLoadError(4)` mapper arm.
-  - **Verify:** `RelayLifecycleWorkflowTests` — OCE → `OPERATION_CANCELLED`;
-    `SecretParamsInvalid` step failure → code preserved.
+  - **Verify:** `Percolator.Application.Tests/Hosting/RelayLifecycleWorkflowTests`
+    — OCE → `OPERATION_CANCELLED`; `SecretParamsInvalid` step failure → code
+    preserved.
 - **IMP-5d** `Percolator.Desktop/Features/Chats/Controls/ChatComposer.axaml.cs:111-124`
   — IME commit-Enter sends partial draft.
   - **⚠️ Trap:** `e.Key == Key.ImeProcessed` is a **mutually exclusive** enum
@@ -436,9 +430,12 @@ May run in parallel with batches 1–4 except where it touches batch-2 files.
   `SYS-PRE-CRYPTO-INGRESS-PROTECTION`; restate at outcome level
   (`system-requirements-spec.md:14-15,25`).
 - **IMP-5h** `Percolator.Relay/Design.md:33` — fix `DEC-RELAY-PERVERB-ROOTS`
-  text: admin composes only the minimal slice actually registered in
-  `AdminComposition.cs:29-44` (no secrets/identity) — align with
-  `INV-RELAY-ADMIN-CONFINEMENT`.
+  text to match `AdminComposition.BuildProvider` (`Percolator.Relay/Composition/AdminComposition.cs`),
+  which registers only: `AddPercolatorRelayPostgresPersistence`,
+  `IExchangeRegistrationModerationService`, privacy-clamped logging, and
+  `RemoveAll<IHostedService>` (no secrets, identity, or hosted lifecycle —
+  consistent with `INV-RELAY-ADMIN-CONFINEMENT`). Replace the stale enumeration
+  ("secrets, identity, pending-registration store") with that actual slice.
 - **IMP-5i** `Percolator.Application/Design.md` — add the `Application.Hosting`
   subsystem and its public ports (`ILifecycleHandle`, `IStunResponderPort`,
   `IRelayOpsSnapshot`) + `IGroupWireCodec` to the traced scope.
@@ -466,14 +463,22 @@ May run in parallel with batches 1–4 except where it touches batch-2 files.
   canonical 5100–5199 range, so `PortNumber(0)` is **not** usable here).
 - **IMP-5n** `Percolator.ApplicationIntegrationTests/Harness/TestRelayServer.cs:320-333`
   — seam-contract-1 drift.
-  - **Change:** mirror production ordering (`ServeComposition.PopulateStepList`
-    `Percolator.Relay/Composition/ServeComposition.cs`): `InitializeBlobRootStep`
-    → `ApplyMigrationsStep` (Postgres only, already present) →
-    **`StartHostedServicesStep(new GenericHostLifetimeAdapter(host))` — ADD** →
-    `ResolveRelayIdentityStep` → `StartStunResponderStep` — **gate on
+  - **Context:** both `StartHostedServicesStep` and `GenericHostLifetimeAdapter`
+    are `internal` to `Percolator.Relay`, but `InternalsVisibleTo` already covers
+    `Percolator.ApplicationIntegrationTests` (`Percolator.Relay.csproj:27`) —
+    usable directly. The harness holds a `ServiceProvider`, not an `IHost`, so
+    `GenericHostLifetimeAdapter` doesn't fit: write a tiny
+    `HarnessLifetimePort : IHostLifetimePort` in the harness that runs
+    `serviceProvider.GetServices<IHostedService>()` start/stop.
+  - **Change:** mirror production ordering (`ServeComposition.PopulateStepList`):
+    `ApplyMigrationsStep` (Postgres only, already present) →
+    **`new StartHostedServicesStep(new HarnessLifetimePort(serviceProvider))` —
+    ADD** → `ResolveRelayIdentityStep` → `StartStunResponderStep` — **gate on
     `RelayFeatureFlags.SwarmTracker`** via the harness's hosting policy →
-    `StartTransportStep`. If lifecycle tests then double-run the pruner, remove
-    their manual `RelayPendingRegistrationPruner` construction.
+    `StartTransportStep`. (Blob-root init already runs manually at :350 — keep
+    as-is or fold into the step list; simplest is keeping it.) If lifecycle
+    tests then double-run the pruner, remove their manual
+    `RelayPendingRegistrationPruner` construction.
   - **Verify:** harness test asserting a hosted service (e.g. pruner) ran during
     boot.
 - **IMP-5o** `Percolator.Relay.Tests/Composition/ServeCompositionTests.cs:72,83`
