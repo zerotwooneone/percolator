@@ -192,6 +192,20 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         _broker?.Publish(account, envelope);
     }
 
+    private bool HasQuotaHeadroom(RelayDeviceAccountId account, long additionalBytes, long maxMailboxBytes)
+    {
+        if (!_mailboxes.TryGetValue(account, out var entry))
+        {
+            return additionalBytes <= maxMailboxBytes;
+        }
+
+        lock (entry.Lock)
+        {
+            var existing = entry.Envelopes.Sum(e => (long)e.Record.EnvelopePayload.Length);
+            return existing + additionalBytes <= maxMailboxBytes;
+        }
+    }
+
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
         RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
@@ -208,6 +222,11 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
             envelope.Ciphertext.ToArray(),
             envelope.EnqueuedAtUtc);
+        if (!HasQuotaHeadroom(account, record.EnvelopePayload.Length, maxMailboxBytes))
+        {
+            return DomainResult.Failure(new DomainError("MAILBOX_QUOTA_EXCEEDED", "Envelope size exceeds relay mailbox quota."));
+        }
+
         EnqueueRecord(account, record, envelope.ExpiresAtUtc);
         return DomainResult.Success();
     }
@@ -236,6 +255,12 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             envelope.Ciphertext.ToArray(),
             envelope.EnqueuedAtUtc,
             envelopeType);
+        if (!HasQuotaHeadroom(account, record.EnvelopePayload.Length, maxMailboxBytes))
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                "MAILBOX_QUOTA_EXCEEDED", "Envelope size exceeds relay mailbox quota."));
+        }
+
         EnqueueRecord(account, record, envelope.ExpiresAtUtc);
         return DomainResult<MismatchedDeviceSet?>.Success(null);
     }
@@ -368,6 +393,19 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             return DomainResult<MismatchedDeviceSet?>.Success(new MismatchedDeviceSet(targetIdentityId, missing, extra, stale));
         }
 
+        if (!ephemeral)
+        {
+            foreach (var (deviceId, (_, env)) in deviceEnvelopes)
+            {
+                var account = new RelayDeviceAccountId(targetIdentityId, deviceId);
+                if (!HasQuotaHeadroom(account, env.Ciphertext.Length, maxMailboxBytes))
+                {
+                    return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                        "MAILBOX_QUOTA_EXCEEDED", "Envelope size exceeds relay mailbox quota."));
+                }
+            }
+        }
+
         foreach (var (deviceId, (_, env)) in deviceEnvelopes)
         {
             var account = new RelayDeviceAccountId(targetIdentityId, deviceId);
@@ -414,6 +452,22 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         if (mismatches.Count > 0)
         {
             return DomainResult<MultiRecipientEnqueueOutcome>.Success(new MultiRecipientEnqueueOutcome(mismatches, unregistered));
+        }
+
+        if (!ephemeral)
+        {
+            foreach (var item in recipients.Where(i => !unregistered.Contains(i.RecipientId)))
+            {
+                foreach (var deviceId in item.ExpectedDevices.Keys)
+                {
+                    var account = new RelayDeviceAccountId(item.RecipientId, deviceId);
+                    if (!HasQuotaHeadroom(account, item.ReceivedMessageBytes.Length, maxMailboxBytes))
+                    {
+                        return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                            "MAILBOX_QUOTA_EXCEEDED", "Envelope size exceeds relay mailbox quota."));
+                    }
+                }
+            }
         }
 
         foreach (var item in recipients.Where(i => !unregistered.Contains(i.RecipientId)))

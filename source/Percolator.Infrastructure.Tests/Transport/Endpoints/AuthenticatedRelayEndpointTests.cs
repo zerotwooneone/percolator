@@ -136,7 +136,10 @@ public sealed class AuthenticatedRelayEndpointTests
         };
     }
 
-    private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null, StubPendingRegRepo? pendingRepo = null)
+    private static AuthenticatedRelayEndpoint CreateSut(
+        RelayHostingPolicy? policy = null,
+        StubPendingRegRepo? pendingRepo = null,
+        FakeRelayMailboxCapabilityStore? capabilityStore = null)
     {
         var time = new FixedTime();
         var engine = new SignalCryptoEngine(new CryptographyOptions());
@@ -144,7 +147,7 @@ public sealed class AuthenticatedRelayEndpointTests
         var broker = new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance);
         return new AuthenticatedRelayEndpoint(
-            new FakeRelayMailboxCapabilityStore(broker),
+            capabilityStore ?? new FakeRelayMailboxCapabilityStore(broker),
             broker,
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             engine,
@@ -244,6 +247,48 @@ public sealed class AuthenticatedRelayEndpointTests
         await act.Should().ThrowAsync<RpcException>()
             .Where(ex => ex.StatusCode == StatusCode.ResourceExhausted);
         pendingRepo.Saved.Should().BeEmpty("a flooded queue must not grow");
+    }
+
+    [Test]
+    public async Task SendInitialHandshake_WhenRecipientQuotaExhausted_ThrowsResourceExhausted()
+    {
+        // Per-envelope size gate passes (64 <= 96); the second send crosses the
+        // recipient's cumulative mailbox bytes, exercising the store-driven
+        // MAILBOX_QUOTA_EXCEEDED → ResourceExhausted mapping.
+        var policy = new RelayHostingPolicy(maxMailboxBytes: 96);
+        var capabilityStore = new FakeRelayMailboxCapabilityStore();
+        var sut = CreateSut(policy, capabilityStore: capabilityStore);
+        var callerId = PublicIdentityId.New();
+        var recipientId = PublicIdentityId.New();
+        var callerDrain = ValidSecret32();
+        await capabilityStore.RegisterDeviceAsync(
+            new RelayDeviceAccountId(callerId, DeviceId.Primary),
+            new RegistrationId(7),
+            DeliveryToken.FromSpan(ValidSecret16()),
+            DrainToken.FromSpan(callerDrain));
+        await capabilityStore.RegisterDeviceAsync(
+            new RelayDeviceAccountId(recipientId, DeviceId.Primary),
+            new RegistrationId(42),
+            DeliveryToken.FromSpan(ValidSecret16()),
+            DrainToken.GenerateRandom());
+
+        SendInitialHandshakeRequestProto MakeRequest() => new()
+        {
+            OwnerIdentityId = ByteString.CopyFrom(callerId.ToByteArray()),
+            DeviceId = 1,
+            DrainToken = ByteString.CopyFrom(callerDrain),
+            RecipientIdentityId = ByteString.CopyFrom(recipientId.ToByteArray()),
+            RecipientDeviceId = 1,
+            RecipientRegistrationId = 42,
+            EnvelopePayload = ByteString.CopyFrom(new byte[64])
+        };
+
+        var first = await sut.SendInitialHandshake(MakeRequest(), new SimpleCallContext());
+        first.Success.Should().BeTrue();
+
+        Func<Task> act = () => sut.SendInitialHandshake(MakeRequest(), new SimpleCallContext());
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.ResourceExhausted);
     }
 
     [Test]
