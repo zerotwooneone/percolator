@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -423,6 +424,131 @@ public sealed class TestPersonaNode : IAsyncDisposable
         {
             throw new InvalidOperationException($"Approve contact failed: {result.Error.Code} {result.Error.Description}");
         }
+    }
+
+    public async Task ForgetPeerAsync(PublicIdentityId peerId)
+    {
+        using var scope = Services.CreateScope();
+        var workflow = scope.ServiceProvider.GetRequiredService<IPeerDeletionWorkflow>();
+        var result = await workflow.DeletePeerAsync(IdentityId, peerId).ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            throw new InvalidOperationException($"DeletePeerAsync failed: {result.Error.Code} {result.Error.Description}");
+        }
+    }
+
+    public async Task BlockPeerAsync(PublicIdentityId peerId)
+    {
+        using var scope = Services.CreateScope();
+        var workflow = scope.ServiceProvider.GetRequiredService<IPeerDeletionWorkflow>();
+        var result = await workflow.BlockPeerAsync(IdentityId, peerId).ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            throw new InvalidOperationException($"BlockPeerAsync failed: {result.Error.Code} {result.Error.Description}");
+        }
+    }
+
+    // Via IInboundConnectionWorkflow (not IContactRequestCoordinator): the workflow
+    // deletes quarantined pending-handshake envelopes before rejecting — otherwise a
+    // later approval's CompletePendingHandshakeAsync iterates the stale envelope too.
+    public async Task RejectContactRequestAsync(PublicIdentityId peerId, bool block = false)
+    {
+        using var scope = Services.CreateScope();
+        var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
+        var result = block
+            ? await workflow.BlockRequestAsync(IdentityId, peerId).ConfigureAwait(false)
+            : await workflow.RejectRequestAsync(IdentityId, peerId).ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            throw new InvalidOperationException($"{(block ? "Block" : "Reject")}RequestAsync failed: {result.Error.Code} {result.Error.Description}");
+        }
+    }
+
+    public async Task<PeerContact?> GetPeerContactAsync(PublicIdentityId peerId)
+    {
+        using var scope = Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        return await contactRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false);
+    }
+
+    public async Task<DirectChannelStatus?> GetDirectChannelStatusAsync(ChannelId channelId)
+    {
+        using var scope = Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetDirectByIdAsync(channelId).ConfigureAwait(false);
+        return channel?.Status;
+    }
+
+    public async Task<PeerMailboxRoutingCapability?> GetPeerRoutingCapabilityAsync(PublicIdentityId peerId)
+    {
+        using var scope = Services.CreateScope();
+        var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+        return await routingRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false);
+    }
+
+    public async Task<DirectRatchetSessionRecord?> GetRatchetSessionRecordAsync(PublicIdentityId peerId, PublicIdentityId relayIdentityId)
+    {
+        using var scope = Services.CreateScope();
+        var sessionRepo = scope.ServiceProvider.GetRequiredService<IRatchetSessionRepository>();
+        return await sessionRepo.GetRecordAsync(IdentityId, DeviceId, peerId, DeviceId.Primary, relayIdentityId).ConfigureAwait(false);
+    }
+
+    public async Task<int> GetPendingHandshakeCountAsync(PublicIdentityId peerId)
+    {
+        using var scope = Services.CreateScope();
+        var pendingRepo = scope.ServiceProvider.GetRequiredService<IPendingHandshakeRepository>();
+        return (await pendingRepo.GetPendingHandshakesAsync(IdentityId, peerId).ConfigureAwait(false)).Count;
+    }
+
+    public async Task<ContactState> WaitForContactStateAsync(PublicIdentityId peerId, ContactState target, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        while (!cts.IsCancellationRequested)
+        {
+            using var scope = Services.CreateScope();
+            var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+            var contact = await contactRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false);
+            if (contact != null && contact.State == target)
+            {
+                return contact.State;
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false)) break;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        throw new TimeoutException($"Timed out waiting for contact {peerId.Value} to reach {target}.");
+    }
+
+    public async Task AssertPeerForgottenAsync(PublicIdentityId peerId, PublicIdentityId relayIdentityId)
+    {
+        using var scope = Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var sessionRepo = scope.ServiceProvider.GetRequiredService<IRatchetSessionRepository>();
+        var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+        var deviceStore = scope.ServiceProvider.GetRequiredService<IPeerDeviceRegistrationStore>();
+        var pinStore = scope.ServiceProvider.GetRequiredService<IPeerIdentityKeyPinStore>();
+
+        (await contactRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false))
+            .Should().BeNull("forget deletes the PeerContact row");
+        (await channelRepo.GetDirectByPeerAsync(IdentityId, peerId).ConfigureAwait(false))
+            .Should().BeNull("forget deletes the DirectChannel row");
+        (await sessionRepo.GetRecordAsync(IdentityId, DeviceId, peerId, DeviceId.Primary, relayIdentityId).ConfigureAwait(false))
+            .Should().BeNull("forget deletes the ratchet session record");
+        (await routingRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false))
+            .Should().BeNull("forget deletes the peer mailbox routing capability");
+        (await deviceStore.GetDeviceMapAsync(IdentityId, peerId, relayIdentityId).ConfigureAwait(false))
+            .Should().BeEmpty("forget deletes peer device registrations");
+        (await pinStore.GetPinnedKeyAsync(IdentityId, peerId).ConfigureAwait(false))
+            .Should().NotBeNull("identity key pins are retained so a re-added contact cannot silently swap keys");
     }
 
     public async Task SendProfileCapabilityAsync(ChannelId channelId, PublicIdentityId recipientId)
