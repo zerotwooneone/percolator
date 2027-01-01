@@ -269,14 +269,20 @@ public partial class ChatTranscriptView : UserControl
 
     private void OnScrollViewerScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        // 1) Scroll anchoring: extent grew because older rows materialized above the viewport.
-        if (_prependAnchorPending && TranscriptScrollViewer.Extent.Height > _anchorOldExtent)
+        // 1) Scroll anchoring: the pending flag is consumed by the FIRST layout change
+        //    after the prepend — leaving it armed would let an unrelated extent growth
+        //    (tail append, resize) steal the anchor correction. When the flush shows no
+        //    growth, still release the engine's armed pagination state.
+        if (_prependAnchorPending)
         {
             _prependAnchorPending = false;
             _engine.NotifyPrependApplied();
-            var anchored = ChatTranscriptScrollEngine.ComputePrependAnchoredOffset(
-                _anchorOldOffset, _anchorOldExtent, TranscriptScrollViewer.Extent.Height);
-            TranscriptScrollViewer.Offset = new Vector(TranscriptScrollViewer.Offset.X, anchored);
+            if (TranscriptScrollViewer.Extent.Height > _anchorOldExtent)
+            {
+                var anchored = ChatTranscriptScrollEngine.ComputePrependAnchoredOffset(
+                    _anchorOldOffset, _anchorOldExtent, TranscriptScrollViewer.Extent.Height);
+                TranscriptScrollViewer.Offset = new Vector(TranscriptScrollViewer.Offset.X, anchored);
+            }
         }
 
         // 2) Consume the deferred scroll intent queued by the collection change.
