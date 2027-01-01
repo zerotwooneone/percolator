@@ -191,6 +191,7 @@ public partial class ChatComposerViewModel : ViewModelBase
 
         // Safety-number events that only carry the peer id: re-query our own gate state.
         eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
                 if (_remotePeerId is { } peer && evt.PeerId == peer)
@@ -200,6 +201,7 @@ public partial class ChatComposerViewModel : ViewModelBase
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
         eventSubscriber.ObserveEvent<PeerVerificationChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait((evt, ct) =>
             {
                 if (_remotePeerId is { } peer && evt.PeerId == peer)

@@ -153,6 +153,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         // Key rotations and verification toggles refresh the safety-number surface live.
         eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
                 if (DirectPeer?.PeerId == evt.PeerId)
@@ -162,6 +163,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
         eventSubscriber.ObserveEvent<PeerVerificationChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
                 if (DirectPeer?.PeerId == evt.PeerId)
