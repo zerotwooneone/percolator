@@ -119,13 +119,13 @@ internal static class PostgresEnvBinder
         }
 
         var allowInsecureLoopback = false;
-        if (sslMode.Value == SslMode.Disable)
+        if (sslMode.Value is SslMode.Disable or SslMode.Allow or SslMode.Prefer)
         {
             if (!PostgresRelayStorageOptions.IsLoopbackHost(host))
             {
                 return Fail(new DomainError(
                     RelayHostErrorCodes.ConfigInvalid,
-                    $"{SslModeKey}=Disable is rejected for non-loopback hosts. " +
+                    $"{SslModeKey}={sslMode.Value} is rejected for non-loopback hosts. " +
                     "Use Require/VerifyCA/VerifyFull, or run " +
                     "against a loopback Postgres for local dev."));
             }
