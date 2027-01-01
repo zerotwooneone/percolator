@@ -258,7 +258,7 @@ public partial class ExchangeManageViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDeleteExchange))]
     private async Task DeleteExchangeAsync(System.Threading.CancellationToken ct)
     {
-        if (!_initialized)
+        if (!CanDeleteExchange())
         {
             return;
         }

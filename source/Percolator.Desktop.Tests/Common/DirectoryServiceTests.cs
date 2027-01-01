@@ -198,7 +198,8 @@ public sealed class DirectoryServiceTests
             directory.Object, profiles.Object, capabilities.Object, transport.Object, settings.Object,
             new Mock<IPreKeyMaintenanceService>(MockBehavior.Loose).Object,
             new Mock<IServiceScopeFactory>(MockBehavior.Loose).Object,
-            selfHosted, deletion.Object, selectionStore.Object);
+            selfHosted, deletion.Object, selectionStore.Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ExchangeDirectoryService>.Instance);
     }
 
     [Test]

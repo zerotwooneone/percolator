@@ -2,6 +2,7 @@
 
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
@@ -44,6 +45,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     private readonly ISelfHostedRelayIdentityContext _selfHostedRelay;
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
     private readonly IExchangeLaunchSelectionStore _selectionStore;
+    private readonly ILogger<ExchangeDirectoryService> _logger;
 
     public ExchangeDirectoryService(
         IRelayDirectory directory,
@@ -55,7 +57,8 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         IServiceScopeFactory scopeFactory,
         ISelfHostedRelayIdentityContext selfHostedRelay,
         IRelayDeletionWorkflow relayDeletionWorkflow,
-        IExchangeLaunchSelectionStore selectionStore)
+        IExchangeLaunchSelectionStore selectionStore,
+        ILogger<ExchangeDirectoryService> logger)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
@@ -67,6 +70,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         _selfHostedRelay = selfHostedRelay ?? throw new ArgumentNullException(nameof(selfHostedRelay));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
         _selectionStore = selectionStore ?? throw new ArgumentNullException(nameof(selectionStore));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
@@ -285,12 +289,20 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         {
             // The lease may have landed off the preferred port — converge the stored
             // endpoint so linked personas dial the port actually bound.
-            await _directory
+            var convergence = await _directory
                 .UpdateLocalRelayHostEndpointAsync(
                     new PublicIdentityId(exchange.RelayIdentityId),
                     RelayEndpoint.FromHostAndPort(SelfHostedBindHost, boundPort.Value),
                     ct)
                 .ConfigureAwait(false);
+            if (convergence.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Failed to persist bound endpoint {Endpoint} for self-hosted relay {RelayId}: {Error}",
+                    boundPort.Value,
+                    exchange.RelayIdentityId,
+                    convergence.Error.Description);
+            }
         }
 
         return _transport.BoundPort?.Value;
