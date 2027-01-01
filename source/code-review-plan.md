@@ -109,16 +109,27 @@ checks anywhere.**
     channel `RelayEndpoint` unchanged, `RelayIdentityId` not set.
 - **IMP-1c [high]** `Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs:1361`
   — `IsLinkedRelayUri` substring-`Contains` bypass (`HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`).
-  - **Change:** replace the method body with parsed-Uri comparison:
+  - **Change:** delegate to `TrustedEndpointValidator` (scheme check included —
+    a hand-rolled host/port compare would accept `http://`/non-TLS URIs that the
+    validator correctly blocks):
     ```csharp
-    if (!Uri.TryCreate(relayEndpointUri, UriKind.Absolute, out var uri)) return false;
-    return _relayStateService.Relays.Any(r =>
-        uri.Host.Equals(r.Endpoint.Host, StringComparison.OrdinalIgnoreCase) &&
-        (r.Endpoint.Port is not { } p || uri.Port == p));
+    private bool IsLinkedRelayUri(string relayEndpointUri)
+    {
+        try
+        {
+            var linked = _relayStateService.Relays.Select(r => r.Endpoint).ToArray();
+            return TrustedEndpointValidator.Validate(
+                relayEndpointUri, channelRelayEndpoint: null, linkedRelays: linked)
+                == EndpointValidationResult.AllowedTrusted;
+        }
+        catch { return false; }
+    }
     ```
-    (`RelayEndpoint` exposes `Host`/`Port` — `Percolator.Domain/Delivery/ValueObjects/RelayEndpoint.cs:22-23`.)
+    (`TrustedEndpointValidator` is in `Percolator.PluginSdk.Security`; add the
+    `using`. `RelayChannelModel.Endpoint` is already a `RelayEndpoint`.)
   - **Verify:** `Percolator.Desktop.Tests` — crafted URI embedding a linked
-    host:port in path/query → consent prompt still shown; exact match → no prompt.
+    host:port in path/query → consent prompt still shown; `http://` URI on a
+    linked host → prompt shown; exact `percolator://`/`https://` match → no prompt.
 - **IMP-1d [high]** `Percolator.Relay/Adapters/Environment/PostgresEnvBinder.cs:122`
   — `SslMode.Allow`/`Prefer` accepted for non-loopback hosts.
   - **Change:** extend the existing `sslMode.Value == SslMode.Disable` non-loopback
@@ -143,12 +154,23 @@ checks anywhere.**
     `inbound.bytes` unchanged.
 - **IMP-1f [high]** `AuthenticatedRelayEndpoint.cs:744-746` — cleartext
   caller→target ACI edge in `_buckets` (RH-003).
-  - **Change:** add `private readonly byte[] _pairKeyBlind = RandomNumberGenerator.GetBytes(32);`
-    to the endpoint; compute the pair key as
-    `Convert.ToHexString(HMACSHA256.HashData(_pairKeyBlind, targetOwnerId.ToByteArray().AsSpan()))`
-    so only a blinded edge lives in the bucket dictionary.
-  - **Verify:** existing pair-limit tests still pass (behavior identical); no new
-    test needed beyond a comment noting the blinding is deliberate (RH-003).
+  - **⚠️ Lifetime trap:** `AuthenticatedRelayEndpoint` is **Scoped** (fresh DI
+    scope per RPC — `InfrastructureServiceCollectionExtensions.cs:175`,
+    `RelayServerServiceCollectionExtensions.cs:65`). Any field on the endpoint
+    resets per call — a blind seed there would also **regenerate per RPC and
+    silently disable pair limiting**. The seed must live on the singleton
+    `RelayEndpointRateLimiters` (`Percolator.Infrastructure/Transport/RelayEndpointRateLimiters.cs`,
+    whose class doc explicitly warns about this pitfall).
+  - **Change:**
+    1. In `RelayEndpointRateLimiters` add
+       `public byte[] PairKeyBlind { get; } = RandomNumberGenerator.GetBytes(32);`
+    2. In `AuthenticatedRelayEndpoint` store the injected `rateLimiters` in a
+       field (`_rateLimiters = rateLimiters;` in the ctor ~:100), then replace
+       the pair key `targetOwnerId.Value:N` by
+       `Convert.ToHexString(HMACSHA256.HashData(_rateLimiters.PairKeyBlind, targetOwnerId.ToByteArray()))`
+       so only a blinded edge lives in the bucket dictionary.
+  - **Verify:** existing pair-limit tests still pass (behavior identical);
+    add a comment noting the blinding is deliberate (RH-003).
 - **IMP-1g [high]** `Percolator.Relay/Adapters/Environment/SecretFileReader.cs` +
   `Percolator.Infrastructure/Security/RelaySecretsOptions.cs:181`
   — mode gate only at bind-time open (`INV-RELAY-SECRET-FILE-GATE`).
@@ -249,14 +271,30 @@ checks anywhere.**
   - **Why:** `_groupAvatarFetches` (HashSet) suppresses every refetch after the
     first; each `ConversationStateService` rebuild hands new
     `ConversationSummaryModel`s with `AvatarBytes == null`.
-  - **Change:** replace `HashSet<Guid> _groupAvatarFetches` with
-    `Dictionary<Guid, byte[]> _avatarCache`; in `RefreshGroupAvatarsAsync`: when
-    `group.AvatarBytes` is empty and `_avatarCache.TryGetValue(channelId)` hits →
-    assign cached bytes (no fetch); otherwise fetch once and store into
-    `_avatarCache` on success. Do not cache null results (a group that gains an
-    avatar later must still fetch).
-  - **Verify:** `Percolator.Desktop.Tests` — fetch once, trigger reload, avatar
-    still present.
+  - **⚠️ Isolation/staleness traps:** `_groupAvatarFetches` is never cleared on
+    persona switch, so a naive `Dictionary<channelId, byte[]>` cache would (a)
+    leak avatar bytes across personas (`UISS-007`/`SYS-ISOLATED-PERSONAS`),
+    (b) serve stale bytes forever after a mid-session avatar change,
+    (c) grow unbounded. The cache must be capped, invalidated on avatar change,
+    and cleared on persona switch.
+  - **Change:**
+    1. Replace `HashSet<Guid> _groupAvatarFetches` with
+       `Dictionary<Guid, byte[]> _avatarCache` (drop entries for channels absent
+       from the current `groups` list each reload — keeps it bounded and
+       per-persona since the list itself is persona-scoped).
+    2. In `RefreshGroupAvatarsAsync`: `group.AvatarBytes` empty +
+       `_avatarCache.TryGetValue(channelId)` hit → assign cached bytes (no
+       fetch); else fetch once, store on success. Don't cache nulls.
+    3. Inject `IEventSubscriber` (`Percolator.PluginSdk.Events`) and subscribe
+       `ObserveEvent<GroupAvatarChangedEvent>()` (`.ObserveOnCurrentSynchronizationContext()`,
+       `.AddTo(ref Bag)`) → `_avatarCache.Remove(evt.ChannelId.Value)` so a
+       mid-session avatar update refetches.
+    4. Subscribe `_currentPersonaService.CurrentPersonaChanged`
+       (`Observable<ActivePersonaModel?>`, same ObserveOn/AddTo pattern) →
+       `_avatarCache.Clear()` — no avatar bytes survive a persona switch.
+  - **Verify:** `Percolator.Desktop.Tests` — fetch once → reload → avatar still
+    shown; publish `GroupAvatarChangedEvent` → refetch; `SelectPersona` → cache
+    empty.
 - **IMP-3d [high]** `ChatPayloadHandler.cs:961,1010` +
   `Percolator.Apps.Chat/Features/Messaging/ChatService.cs:511`
   — same-ms receipt sweeps.
@@ -356,10 +394,19 @@ May run in parallel with batches 1–4 except where it touches batch-2 files.
     `SecretParamsInvalid` step failure → code preserved.
 - **IMP-5d** `Percolator.Desktop/Features/Chats/Controls/ChatComposer.axaml.cs:111-124`
   — IME commit-Enter sends partial draft.
-  - **Change:** in `OnComposerKeyDown`, bail before the Enter branch when the key
-    was processed by an active IME composition — guard on
-    `e.Key == Key.ImeProcessed` (Avalonia forwards IME-consumed keys this way)
-    before calling `_viewModel.HandleEnterKey(...)`.
+  - **⚠️ Trap:** `e.Key == Key.ImeProcessed` is a **mutually exclusive** enum
+    value — the branch only runs when `e.Key` is `Enter`/`Return`, so that guard
+    is a literal no-op. Avalonia 12 has no `TextBox.IsComposing`; the real state
+    is `TextPresenter.PreeditText` on the TextBox's inner presenter
+    (`PART_TextPresenter`).
+  - **Change:** cache the presenter at load, then bail on non-empty preedit:
+    in `ChatComposer()` or `OnLoaded`, get
+    `_textPresenter = ComposerInput.GetVisualDescendants()
+    .OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();`
+    (needs `using Avalonia.VisualTree;`). In `OnComposerKeyDown`, **before** the
+    Enter branch: `if (!string.IsNullOrEmpty(_textPresenter?.PreeditText)) return;`
+    — during an active IME composition the commit-Enter arrives while
+    `PreeditText` is still set, so it no longer reaches `HandleEnterKey`.
   - **Verify:** manual/desktop test — CJK IME active preedit, Enter commits
     candidate without sending.
 - **IMP-5e** `Percolator.Desktop/Features/Chats/Controls/ChatTranscriptView.axaml.cs:273-280`
