@@ -214,4 +214,61 @@ public sealed class GroupAvatarCacheTests
             b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+    private void GivenSerializedBlobUri(string? relayEndpointUri)
+    {
+        _serializer
+            .Setup(s => s.Deserialize(It.IsAny<ReadOnlyMemory<byte>>()))
+            .Returns(DomainResult<BlobReference>.Success(new BlobReference
+            {
+                Id = new BlobId("deadbeef"),
+                CiphertextSha256 = new byte[32],
+                EncryptionKey = new byte[32],
+                BaseNonce = new byte[12],
+                PlaintextSizeBytes = 5,
+                CiphertextSizeBytes = 21,
+                MimeType = "image/png",
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(1),
+                StorageMode = BlobStorageMode.RelayHosted,
+                RelayEndpointUri = relayEndpointUri,
+            }));
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_RelativeBlobUri_ResolvesAgainstChannelAnchor()
+    {
+        // The relay answers UploadBlindBlob with a path-relative URI ("/blobs/{id}") —
+        // resolving it against the channel anchor is trusted by construction.
+        GivenSerializedBlobUri("/blobs/deadbeef");
+        GivenProfile(new GroupAvatarState.Custom(
+            new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
+        GivenDownload(PngA);
+
+        var result = await _cache.GetAvatarAsync(Channel);
+
+        result.Should().Equal(PngA);
+        _blobStorage.Verify(
+            b => b.DownloadBlobAsync(
+                It.Is<BlobDownloadRequest>(r =>
+                    r.Reference.RelayEndpointUri == $"{TrustedEndpoint.Value}/blobs/deadbeef"),
+                null, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_SchemeRelativeBlobUri_FailsClosedWithoutDownload()
+    {
+        // "//host/path" would override the dial target — rejected, never resolved.
+        GivenSerializedBlobUri("//attacker.invalid/blobs/deadbeef");
+        GivenProfile(new GroupAvatarState.Custom(
+            new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
+        GivenDownload(PngA);
+
+        var result = await _cache.GetAvatarAsync(Channel);
+
+        result.Should().BeNull();
+        _blobStorage.Verify(
+            b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 }

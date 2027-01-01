@@ -59,6 +59,11 @@ public sealed class SqlGroupProfileQueryService : IGroupProfileQueryService
             avatar,
             description,
             members,
-            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null);
+            // Tolerate non-canonical stored endpoints: Parse would throw and fault the
+            // whole profile read — degrade the dial hint to null instead.
+            !string.IsNullOrWhiteSpace(entity.RelayEndpoint)
+            && RelayEndpoint.Create(entity.RelayEndpoint) is { IsSuccess: true } relayEndpoint
+                ? relayEndpoint.Value
+                : null);
     }
 }

@@ -184,6 +184,13 @@ public sealed class BlobStorageService : IBlobStorageService
         package.CiphertextStream.Position = 0;
         await _localChunkStore.SaveBlobAsync(blobId, package.CiphertextStream, ct).ConfigureAwait(false);
 
+        // The relay may answer with a path-relative blob URI ("/blobs/{id}") — canonicalize
+        // against the dialed endpoint so stored references carry an absolute dial hint
+        // that survives transport to other members (their fetch paths require absolute URIs).
+        var blobEndpointUri = Uri.TryCreate(uploadResult.Value, UriKind.Absolute, out _)
+            ? uploadResult.Value!
+            : new Uri(relayUri, uploadResult.Value!).AbsoluteUri;
+
         var relayedRef = new BlobReference
         {
             Id = blobId,
@@ -195,7 +202,7 @@ public sealed class BlobStorageService : IBlobStorageService
             MimeType = request.MimeType,
             ExpiresAtUtc = expiresAtUtc,
             StorageMode = BlobStorageMode.RelayHosted,
-            RelayEndpointUri = uploadResult.Value!,
+            RelayEndpointUri = blobEndpointUri,
             BlurHash = request.BlurHash,
             InlineThumbnail = request.InlineThumbnail,
             Waveform = request.Waveform,
