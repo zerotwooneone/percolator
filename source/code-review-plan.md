@@ -40,20 +40,15 @@ edges, **T3** = spec-gaps + hygiene, **T4** = test coverage. One item is a
   in place, assert `CanSendMessage` re-enables without emitting
   `ObserveChanged`.
 
-- **IMP-2 [high]** `Percolator.Desktop/Common/Navigation/ShellNavigationStateService.cs:104-108`
+- **IMP-2 [high] ✅ IMPLEMENTED** `Percolator.Desktop/Common/Navigation/ShellNavigationStateService.cs`
   — non-click relay activation never expands the chats sidebar (spec-gap vs
   `shell-flow.md:35` "selecting a different Relay always selects and expands").
-  Callers that leave `IsChatsSidebarOpen=false`: `MainWindowViewModel.cs:223`
-  (quick-switcher relay), `:231` (quick-switcher chat — partially masked),
-  `PendingRequestsPanelViewModel.cs:329,383`, `RelayStateService.cs:315`
-  (auto-select after add). No hamburgers remain; recovery is Ctrl+B or
-  re-clicking the already-selected tile — undiscoverable.
-  Fix: `NavigateToRelay` (and `NavigateLeftRail` where target is a relay)
-  calls `SetChatsSidebarOpen(true)` in the service — same single-owner pattern
-  as `ToggleChatsSidebar`.
-  Verify: test — `NavigateToRelay` while closed asserts `IsChatsSidebarOpen`
-  becomes true; `SelectRelay` same-relay branch still toggles (no regression
-  to `TransportsSidebarViewModelTests.cs:182-206`).
+  Implemented (refined): `NavigateToRelay(PublicIdentityId, bool expandSidebar = true)`
+  — calls `NavigateLeftRail` then `SetChatsSidebarOpen(true)` when expanding;
+  `NavigateLeftRail` left untouched. `RelayStateService` auto-select
+  reconciliation passes `expandSidebar: false`; all 4 user-initiated callers
+  get the default. `PendingRequestsPanelViewModelTests` verifies updated for
+  the new arg; two new service tests cover both branches. Commit `f337be9a`.
 
 - **IMP-3 [high, pre-existing]** `Percolator.Desktop/Features/Transports/ViewModels/AddConnectionDialogViewModel.cs:269-273`
   — `OffUiThread.RunAsync(t => _outboundWorkflow.ConnectAsync(..., t))` drops
@@ -84,32 +79,29 @@ edges, **T3** = spec-gaps + hygiene, **T4** = test coverage. One item is a
   Verify: a fake provider throwing `InvalidOperationException` must not
   persist contact/channel (ties into IMP-8's negative-side-effect assertions).
 
-- **IMP-5 [medium]** `OutboundConnectionWorkflow.cs:268-273`
-  — read-then-write race: `SqliteChannelRepository.SaveDirectAsync:212-244` is
-  check-then-insert on a fresh `DbContext`, no upsert. Two concurrent
-  `ConnectAsync` calls for the same invitation both miss `GetDirectByIdAsync`
-  and the loser throws `DbUpdateException` (escapes as exception, not
-  `DomainResult`). Window is narrow — `IsProbing` serializes within one dialog;
-  reachable via two dialogs or a dialog racing an inbound path.
-  Fix: upsert semantics in `SaveDirectAsync` (or catch `DbUpdateException` in
-  `PersistOutboundIntentAsync` and treat as existing-channel success).
-  Verify: unit test for `SaveDirectAsync` called twice with same deterministic
-  `ChannelId` is idempotent.
+- **IMP-5 [medium] ✅ IMPLEMENTED** `Percolator.Infrastructure.Sqlite/Persistence/Repositories/SqliteChannelRepository.cs` + `SqlitePeerContactRepository.cs`
+  — read-then-write race: both repos were check-then-insert on a fresh
+  `DbContext`, no upsert; concurrent saves on the same deterministic
+  `ChannelId` / `(OwnerIdentityId, RemotePeerId)` died on PK violations.
+  Implemented (refined): retry lives **inside the repositories**, not
+  `OutboundConnectionWorkflow` — Application must not reference EF Core.
+  Each save now extracts an `Upsert*` attempt; on `DbUpdateException` after
+  an insert branch it retries once on a fresh `DbContext` through the update
+  branch (REPO-010). Two new concurrent-save convergence tests.
+  Commit `58afbb91`.
 
-- **IMP-6 [medium]** `Percolator.Desktop/Features/Chats/Services/ConversationStateService.cs:113-135,473-528`
-  — pin-flip vs in-flight fetch ordering race (concurrency). `SetPinnedAsync`
-  persists then publishes `ConversationPinChanged` synchronously; the handler
-  posts flip+`SortInPlace` on the UI thread. A fetch that read `IsPinnedAsync`
-  before the write can commit after the handler's post — `existing.IsPinned =
-  wanted.IsPinned` (:523) reverts the flip with no correcting event.
-  `_loadGeneration` guards load-vs-load, not event-vs-load. Note: `IsMuted`
-  has the identical pre-existing race (:522) — pin cloned a racy pattern, so
-  fix both or neither.
-  Fix: simplest correct — have the pin/mute handlers trigger a coalesced
-  `TriggerReload()` instead of surgical posts (the reload reads the
-  just-persisted setting), or sequence-stamp the event and compare at commit.
-  Verify: interleaved test — start fetch, pin mid-flight, commit, assert
-  `IsPinned` reflects the write.
+- **IMP-6 [medium] ✅ IMPLEMENTED** `Percolator.Desktop/Features/Chats/Services/ConversationStateService.cs`
+  — pin-flip vs in-flight fetch ordering race (concurrency). A fetch that read
+  the pre-write setting could commit after the event handler's post — the
+  unconditional `existing.IsPinned = wanted.IsPinned` reverts the flip with
+  no correcting event. Implemented (refined — keeps the instant flip):
+  inside `lock (_lock)` both the mute and pin handlers now (1) flip+re-sort
+  immediately, (2) `_loadGeneration++` to invalidate in-flight stale fetches,
+  (3) `TriggerReload(evt.OwnerId)` so any aborted load re-fetches post-write
+  state. Reload alone was rejected (adds 50 ms debounce latency per click);
+  generation bump alone was rejected (silently drops concurrent
+  message-arrival reloads). `ConversationMuteChanged` test updated to model
+  persisted state. Commit `8113b35f`.
 
 ### Batch 3 — spec-gaps & hygiene (T3)
 
@@ -135,16 +127,15 @@ edges, **T3** = spec-gaps + hygiene, **T4** = test coverage. One item is a
   terminal-ish status the sidebar can render differently. Recommend (a) with
   a code comment; decide per product intent.
 
-- **IMP-9 [low]** `ConversationStateService.cs:592-612`
-  — N+1 sequential reads per reload: `2N+G` awaits (per-row mute+pin vault
-  reads, per-group scope+profile query). Mute loop pre-existing; this diff
-  added the pin reads and upgraded avatar calls from hint-hit (zero IO) to
-  always-query. Reloads fire per `ChannelPayloadAppendedEvent`/`ChannelMessagesReadEvent`.
-  Fix: batch — single prefix scan for `Chat.Pin.{owner}.*`/`Chat.Mute.{owner}.*`
-  into HashSets before the loop, or `Task.WhenAll` the per-row reads; run the
-  G avatar calls in parallel too.
-  Verify: count `GetAppSettingAsync` calls in a fetch test with K rows → 2
-  prefix reads, not 2K.
+- **IMP-9 [low] ✅ IMPLEMENTED** `ConversationStateService.cs` + `ConversationPinStateService.cs`
+  — N+1 sequential reads per reload (`2N+G` awaits). Implemented (refined —
+  no prefix-scan API exists on `IDesktopSettingsRepository`/`IVaultSettingsStore`):
+  pins now persist as a single JSON `Guid[]` under `Chat.Pins.{ownerId:N}`
+  (the `SelectedExchangeIds` precedent), exposed as
+  `GetPinnedChannelsAsync` → **1 read per fetch** and zero orphaned
+  `string.Empty` keys on unpin. `IsPinnedAsync` kept, implemented over the
+  same read. Mute per-row reads and group-avatar cache calls now run via
+  `Task.WhenAll`. Commit `8113b35f`.
 
 - **IMP-10 [low]** `Percolator.Desktop/Common/Services/GroupAvatarCache.cs:42-55`
   — deliberate correctness trade (hint could shadow a changed reference) but
