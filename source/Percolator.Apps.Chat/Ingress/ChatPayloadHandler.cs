@@ -304,7 +304,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                         context.ChannelId, relayEndpoint.Value);
                 }
 
-                if (directChannel != null)
+                // Peer-supplied endpoint persisted to channel state only when it matched a
+                // persona-linked relay (SYS-UNTRUSTED-ENDPOINT-CONSENT): an unmatched
+                // endpoint must never become the channel's anchor — it would be dialed
+                // unguarded later and re-classify the attacker's host as AllowedTrusted.
+                if (directChannel != null && capabilityRelayIdentityId.HasValue)
                 {
                     if (directChannel.RelayEndpoint != relayEndpoint)
                     {
@@ -315,6 +319,12 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                         directChannel.Activate(_timeProvider, relayEndpoint, capabilityRelayIdentityId);
                     }
                     await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
+                }
+                else if (directChannel != null)
+                {
+                    _logger.LogWarning(
+                        "Kept existing relay anchor for channel {ChannelId}: peer-supplied endpoint {Endpoint} matches no linked relay.",
+                        context.ChannelId, relayEndpoint.Value);
                 }
             }
         }
