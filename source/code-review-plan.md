@@ -518,3 +518,15 @@ May run in parallel with batches 1–4 except where it touches batch-2 files.
    documenting).
 4. Batch 5 items are disjoint-file and may be parallelized freely; the sole
    overlap is IMP-2b step 5 owning `PendingMailboxRegistrationContractTests`.
+
+### Status — complete
+
+All IMP items implemented and committed on `code-review` (45 commits over
+`main`). IMP-5q's `DeleteByApplicantAsync` coverage landed inside the IMP-2b
+commit as planned. Deviations: `PendingMailboxRegistration.ApplicantIdentityKey`
+is non-nullable on both providers (DECIDE-1); `StartHostedServicesStep` runs in
+the harness via an internal `HarnessLifetimePort` since `TestRelayServer` has
+no `IHost`; parity-test fixture moved to the canonical 5100-5199 lease range
+(pre-existing breakage). Full suite: 3,326 passed / 0 failed; two flaky
+parallel-run failures (Simulator port race, StrictNat accept timing) pass in
+isolation.
