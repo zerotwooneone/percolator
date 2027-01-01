@@ -41,6 +41,12 @@ public sealed class RelayStartupWorkflow
             {
                 stepResult = await step.ExecuteAsync(context, ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                stepResult = DomainResult.Failure(new DomainError(
+                    RelayLifecycleErrorCodes.OperationCancelled,
+                    "Startup cancelled."));
+            }
             catch (Exception ex)
             {
                 stepResult = DomainResult.Failure(new DomainError(
@@ -58,8 +64,8 @@ public sealed class RelayStartupWorkflow
                     .ConfigureAwait(false);
 
                 return DomainResult.Failure(new DomainError(
-                    RelayLifecycleErrorCodes.StartupFailed,
-                    $"Startup step '{step.Name}' failed: {stepResult.Error.Code} {stepResult.Error.Description}"));
+                    stepResult.Error.Code,
+                    $"Startup step '{step.Name}' failed: {stepResult.Error.Description}"));
             }
         }
 

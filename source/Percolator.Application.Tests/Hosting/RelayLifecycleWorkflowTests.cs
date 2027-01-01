@@ -73,7 +73,8 @@ public sealed class RelayLifecycleWorkflowTests
         var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(context);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);
+        // Step error codes propagate unchanged so hosts can map them to exit codes.
+        result.Error.Code.Should().Be("BREAK");
 
         var expected = new List<string>();
         for (var i = 0; i <= failingIndex; i++)
@@ -88,6 +89,27 @@ public sealed class RelayLifecycleWorkflowTests
 
         log.Should().Equal(expected);
         context.StartedComponents.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task RunAsync_WhenCancelled_PropagatesOperationCancelledCodeAndRollsBack()
+    {
+        var log = new List<string>();
+        IRelayLifecycleStep[] steps =
+        [
+            new RecordingComponentStep("first", log),
+            new CancellingStep("cancel"),
+        ];
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var context = new RelayLifecycleContext();
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance)
+            .RunAsync(context, cts.Token);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be(RelayLifecycleErrorCodes.OperationCancelled);
+        log.Should().Equal("start:first", "stop:first");
     }
 
     [Test]

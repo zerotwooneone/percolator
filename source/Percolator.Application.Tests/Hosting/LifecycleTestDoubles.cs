@@ -42,6 +42,14 @@ internal sealed class RecordingComponentStep : IRelayLifecycleStep
     }
 }
 
+internal sealed class CancellingStep(string name) : IRelayLifecycleStep
+{
+    public string Name { get; } = name;
+
+    public Task<DomainResult> ExecuteAsync(RelayLifecycleContext context, CancellationToken ct = default)
+        => throw new OperationCanceledException(ct);
+}
+
 internal sealed class ThrowingStep : IRelayLifecycleStep
 {
     private readonly List<string> _log;

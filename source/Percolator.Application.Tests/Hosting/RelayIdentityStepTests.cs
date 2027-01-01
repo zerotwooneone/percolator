@@ -160,7 +160,7 @@ public sealed class RelayIdentityStepTests
         var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(new RelayLifecycleContext());
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);
+        result.Error.Code.Should().Be(RelayLifecycleErrorCodes.IdentityMismatch);
         stun.StartCallCount.Should().Be(0);
         transport.StartCallCount.Should().Be(0);
         secretParams.CallCount.Should().Be(0);

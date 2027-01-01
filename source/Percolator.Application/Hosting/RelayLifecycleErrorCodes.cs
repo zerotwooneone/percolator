@@ -15,4 +15,7 @@ public static class RelayLifecycleErrorCodes
 
     /// <summary>The relay's zkgroup <c>ServerSecretParams</c> could not be loaded or validated for the composed relay identity.</summary>
     public const string SecretParamsInvalid = "SERVER_SECRET_PARAMS_INVALID";
+
+    /// <summary>Startup was cancelled via the run token before completion.</summary>
+    public const string OperationCancelled = "OPERATION_CANCELLED";
 }
