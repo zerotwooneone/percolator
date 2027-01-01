@@ -57,6 +57,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private readonly InMemoryAuthenticatedMemberRateLimiter _uploadFormIssuanceLimiter;
     private readonly InMemoryAuthenticatedMemberRateLimiter _transferCredentialIssuanceLimiter;
     private readonly InMemoryAuthenticatedMemberRateLimiter _preKeyFetchPairLimiter;
+    private readonly RelayEndpointRateLimiters _rateLimiters;
 
     public AuthenticatedRelayEndpoint(
         IRelayMailboxCapabilityStore capabilityStore,
@@ -98,6 +99,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
         ArgumentNullException.ThrowIfNull(rateLimiters);
+        _rateLimiters = rateLimiters;
         _uploadFormIssuanceLimiter = rateLimiters.UploadFormIssuance;
         _transferCredentialIssuanceLimiter = rateLimiters.TransferCredentialIssuance;
         _preKeyFetchPairLimiter = rateLimiters.PreKeyFetchPair;
@@ -741,8 +743,15 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         }
 
         var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
+        // Blinded pair bucket: the limiter key is HMAC-SHA256(blind, caller‖target), so no
+        // cleartext caller→target ACI edge is retained in RAM (metadata minimization).
+        Span<byte> pairPreimage = stackalloc byte[32];
+        callerAccount.OwnerIdentityId.Value.TryWriteBytes(pairPreimage);
+        targetOwnerId.Value.TryWriteBytes(pairPreimage[16..]);
+        var pairId = PublicIdentityId.FromBytes(
+            HMACSHA256.HashData(_rateLimiters.PairKeyBlind, pairPreimage).AsSpan(0, 16));
         bool pairAllowed = await _preKeyFetchPairLimiter.TryConsumeAsync(
-            callerAccount.OwnerIdentityId, $"prekey.fetch:{targetOwnerId.Value:N}", ct: context.CancellationToken);
+            pairId, "prekey.fetch", ct: context.CancellationToken);
         if (!pairAllowed)
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for FetchPreKeyBundle to this target."));

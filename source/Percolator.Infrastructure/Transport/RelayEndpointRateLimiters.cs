@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
+using System.Security.Cryptography;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 
@@ -18,6 +19,15 @@ public sealed class RelayEndpointRateLimiters
     public InMemoryAuthenticatedMemberRateLimiter PreKeyFetchPair { get; }
     public InMemoryAuthenticatedMemberRateLimiter InboundEnvelopeBytes { get; }
     public InMemoryAuthenticatedMemberRateLimiter AnonymousPreKeyFetchPair { get; }
+
+    /// <summary>
+    /// RAM-only 32-byte HMAC key blinding <c>(caller → target)</c> pre-key-fetch pair
+    /// buckets: bucket keys are <c>HMAC-SHA256(PairKeyBlind, caller‖target)</c> so no
+    /// cleartext caller→target account edge is retained in limiter state. Generated once
+    /// per process — never persisted — so pair edges vanish on restart (metadata
+    /// minimization per <c>DEC-SIGNAL-PARITY-RATE-LIMITING</c>).
+    /// </summary>
+    public byte[] PairKeyBlind { get; } = RandomNumberGenerator.GetBytes(32);
 
     public RelayEndpointRateLimiters(
         IRelayHostingPolicyProvider policyProvider,
