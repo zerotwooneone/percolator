@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.Extensions.Logging;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
@@ -24,14 +25,16 @@ using Percolator.Infrastructure.Transport;
 public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort, IDisposable
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
+    private readonly ILogger<GrpcSwarmTrackerClient> _logger;
 
     // Per-process CSPRNG seed for deriving swarm peer keys; lives only in RAM and is
     // zeroized on dispose so peer keys cannot be reconstructed after vault lock.
     private readonly byte[] _peerKeySeed = RandomNumberGenerator.GetBytes(32);
 
-    public GrpcSwarmTrackerClient(IPeerGrpcChannelFactory channelFactory)
+    public GrpcSwarmTrackerClient(IPeerGrpcChannelFactory channelFactory, ILogger<GrpcSwarmTrackerClient> logger)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public void Dispose()
@@ -152,7 +155,13 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort, IDisposabl
 
         try
         {
-            await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+            var response = await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+            if (!response.Removed)
+            {
+                _logger.LogWarning(
+                    "Swarm tracker unregister reported no tracked slot for peer in swarm {SwarmRendezvousId} — slot already expired or never announced.",
+                    Convert.ToHexString(rendezvousId.Span.ToArray())[..16]);
+            }
         }
         catch (RpcException ex)
         {

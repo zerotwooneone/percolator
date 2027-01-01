@@ -4,6 +4,7 @@ using System;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Grpc.Net.Client;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
@@ -18,7 +19,7 @@ public sealed class GrpcSwarmTrackerClientTests
     private static readonly RelayEndpoint DeadEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5199);
 
     private static GrpcSwarmTrackerClient CreateClient()
-        => new(new StubPeerGrpcChannelFactory());
+        => new(new StubPeerGrpcChannelFactory(), NullLogger<GrpcSwarmTrackerClient>.Instance);
 
     private static RelayTransferCredential ValidCredential()
         => new(Convert.ToBase64String(new byte[32]), DateTimeOffset.UtcNow.AddMinutes(5));

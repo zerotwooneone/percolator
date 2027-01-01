@@ -707,23 +707,39 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
                 session.ApplyResumptionBitfield(scannedBitfield, _clock);
             }
 
-            await _sessionRepository.SaveSessionAsync(session, ct);
-
             if (transportContext != null && relayEndpoint is { } announceEndpoint && transferCredential is { } announceCredential)
             {
                 SwarmPeerRole role = session.Role == TransferRole.Sender || session.IsDownloadComplete
                     ? SwarmPeerRole.Seeder
                     : SwarmPeerRole.Leecher;
 
+                // The tracker client's peer_key seed is RAM-only — after a restart the
+                // old slot can't be proven, so resume under a fresh ephemeral peer id.
+                // The abandoned slot expires at the relay's 5-min TTL.
+                var rotatedPeerId = EphemeralSwarmPeerId.Generate();
                 var announceOutcome = await _trackerPort.AnnounceAsync(
                     transportContext.SwarmRendezvousId,
-                    transportContext.EphemeralPeerId,
+                    rotatedPeerId,
                     role,
                     announceEndpoint,
                     announceCredential,
                     ct: ct);
                 if (announceOutcome.IsFailure)
+                {
+                    // Revert the in-memory transition: the session object may be shared
+                    // with _runtime — persisted state never left Paused.
+                    if (!resumingFromVaultLock)
+                    {
+                        session.Pause(_clock);
+                    }
                     return DomainResult.Failure(announceOutcome.Error);
+                }
+
+                // Persist Resumed state + the rotated peer id only after announce
+                // succeeds — a failed announce leaves the saved Paused state intact.
+                transportContext = transportContext with { EphemeralPeerId = rotatedPeerId };
+                await _sessionRepository.SaveSessionAsync(session, ct);
+                await _transportStore.SaveTransportContextAsync(transportContext, ct);
 
                 SwarmAnnounceResult announceResult = announceOutcome.Value;
 
@@ -798,6 +814,10 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
                         }
                     }
                 }
+            }
+            else
+            {
+                await _sessionRepository.SaveSessionAsync(session, ct);
             }
         }
         return result;
