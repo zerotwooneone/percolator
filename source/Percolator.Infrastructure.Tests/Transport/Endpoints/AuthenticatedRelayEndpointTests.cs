@@ -63,6 +63,7 @@ public sealed class AuthenticatedRelayEndpointTests
     private sealed class StubRateLimiter : IAuthenticatedMemberRateLimiter
     {
         public Task<bool> TryConsumeAsync(PublicIdentityId ownerIdentityId, string operation, long cost = 1, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TryConsumeBatchAsync(IReadOnlyDictionary<PublicIdentityId, long> costs, string operation, CancellationToken ct = default) => Task.FromResult(true);
     }
 
     private sealed class SimpleCallContext : ServerCallContext

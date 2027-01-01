@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Transport;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
@@ -68,10 +69,7 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
 
         lock (bucket)
         {
-            var refill = (now - bucket.LastRefill).TotalSeconds / _options.Window.TotalSeconds
-                * _options.MaxRequestsPerMinute;
-            bucket.Tokens = Math.Min(_options.MaxRequestsPerMinute, bucket.Tokens + refill);
-            bucket.LastRefill = now;
+            Refill(bucket, now);
 
             if (bucket.Tokens < cost)
             {
@@ -82,6 +80,77 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
             bucket.Tokens -= cost;
             return Task.FromResult(true);
         }
+    }
+
+    public Task<bool> TryConsumeBatchAsync(
+        IReadOnlyDictionary<PublicIdentityId, long> costs,
+        string operation,
+        CancellationToken ct = default)
+    {
+        if (costs.Count == 0)
+        {
+            return Task.FromResult(true);
+        }
+
+        var now = _timeProvider.UtcNow;
+
+        // Resolve every bucket up front. Locks are taken in sorted key order so
+        // concurrent batches can never deadlock; single-key consumes hold only
+        // one bucket lock and are safe.
+        var entries = costs
+            .Select(kvp =>
+            {
+                var key = $"{kvp.Key.Value:N}:{operation}";
+                var bucket = _buckets.GetOrAdd(key, _ =>
+                {
+                    EnsureMapBound(now);
+                    return new Bucket { Tokens = _options.MaxRequestsPerMinute, LastRefill = now };
+                });
+                return (bucket, key, cost: kvp.Value);
+            })
+            .OrderBy(e => e.key, StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var e in entries)
+        {
+            Monitor.Enter(e.bucket);
+        }
+
+        try
+        {
+            foreach (var e in entries)
+            {
+                Refill(e.bucket, now);
+            }
+
+            if (entries.Any(e => e.bucket.Tokens < e.cost))
+            {
+                Interlocked.Increment(ref _rateLimitedDropCount);
+                return Task.FromResult(false);
+            }
+
+            foreach (var e in entries)
+            {
+                e.bucket.Tokens -= e.cost;
+            }
+
+            return Task.FromResult(true);
+        }
+        finally
+        {
+            foreach (var e in entries)
+            {
+                Monitor.Exit(e.bucket);
+            }
+        }
+    }
+
+    private void Refill(Bucket bucket, DateTimeOffset now)
+    {
+        var refill = (now - bucket.LastRefill).TotalSeconds / _options.Window.TotalSeconds
+            * _options.MaxRequestsPerMinute;
+        bucket.Tokens = Math.Min(_options.MaxRequestsPerMinute, bucket.Tokens + refill);
+        bucket.LastRefill = now;
     }
 
     private void EnsureMapBound(DateTimeOffset now)

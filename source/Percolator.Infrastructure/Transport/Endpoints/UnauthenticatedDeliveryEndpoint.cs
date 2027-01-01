@@ -347,12 +347,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             inboundCost[rid] = acc + recipient.ReceivedMessageBytes.Length;
         }
 
-        foreach (var (rid, cost) in inboundCost)
+        // Atomic multi-recipient charge: either every destination's bucket is debited or
+        // none is — a rejected MRM must never partially drain a victim's inbound quota.
+        if (!await _inboundBytesLimiter.TryConsumeBatchAsync(inboundCost, "inbound.bytes", context.CancellationToken))
         {
-            if (!await _inboundBytesLimiter.TryConsumeAsync(rid, "inbound.bytes", cost: cost, ct: context.CancellationToken))
-            {
-                throw new RpcException(new Status(StatusCode.ResourceExhausted, "Inbound envelope byte budget exceeded for a destination."));
-            }
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Inbound envelope byte budget exceeded for a destination."));
         }
 
         var now = _timeProvider.UtcNow;
