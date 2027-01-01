@@ -78,7 +78,7 @@ public sealed class DesktopSimulatorParityFlowTests
         _rootDir = Path.Combine(Path.GetTempPath(), $"percolator_parity_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_rootDir);
 
-        _ports = new PortReservationService(rangeStart: 41000, rangeEnd: 41999);
+        _ports = new PortReservationService(rangeStart: 5100, rangeEnd: 5199);
         var stage1Services = new ServiceCollection();
         stage1Services.AddSingleton(Mock.Of<IWindowHandoffCoordinator>());
         stage1Services.AddSingleton<IIdenticonGenerator>(new IdenticonGenerator());
