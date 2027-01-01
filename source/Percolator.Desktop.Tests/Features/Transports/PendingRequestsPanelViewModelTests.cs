@@ -235,7 +235,7 @@ public sealed class PendingRequestsPanelViewModelTests
             "an already-linked relay must not prompt for consent");
         _fakeInboundService.AcceptedGroupInvites.Should().ContainSingle();
         _fakeInboundService.AcceptedGroupInvites[0].Should().Be((_ownerId, new InvitationId("inv-1")));
-        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId), Times.Once);
+        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId, true), Times.Once);
         _navigationStateMock.Verify(n => n.SelectConversation(_fakeInboundService.AcceptedGroupChannelId), Times.Once);
         vm.StatusMessage.Should().Contain("Team Alpha");
         vm.ErrorMessage.Should().BeNull();
@@ -269,7 +269,7 @@ public sealed class PendingRequestsPanelViewModelTests
         _pendingRequestActionsMock.Verify(a => a.LinkRemoteRelayAsync(
             _ownerId, It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()), Times.Once);
         _fakeInboundService.AcceptedGroupInvites.Should().ContainSingle();
-        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId), Times.Once);
+        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId, true), Times.Once);
     }
 
     [Test]

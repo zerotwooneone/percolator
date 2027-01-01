@@ -45,7 +45,7 @@ public interface IShellNavigationStateService : IDisposable
 
     void NavigateLeftRail(LeftRailTarget target);
     void ClearLeftRailSelection();
-    void NavigateToRelay(PublicIdentityId relayId);
+    void NavigateToRelay(PublicIdentityId relayId, bool expandSidebar = true);
     void SelectConversation(ChannelId? conversationId);
     void OpenPendingRequests();
     void OpenInspector(InspectorTarget target);

@@ -101,10 +101,14 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         NavigateLeftRail(LeftRailTarget.None);
     }
 
-    public void NavigateToRelay(PublicIdentityId relayId)
+    public void NavigateToRelay(PublicIdentityId relayId, bool expandSidebar = true)
     {
         if (!relayId.IsValid) return;
         NavigateLeftRail(LeftRailTarget.Relay(relayId));
+        if (expandSidebar)
+        {
+            SetChatsSidebarOpen(true);
+        }
     }
 
     public void SelectConversation(ChannelId? conversationId)

@@ -119,4 +119,28 @@ public sealed class ShellNavigationStateServiceTests
         _service.SetChatsSidebarOpen(true);
         _service.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
     }
+
+    [Test]
+    public void NavigateToRelay_OpensChatsSidebarByDefault()
+    {
+        var relayId = PublicIdentityId.New();
+        _service.SetChatsSidebarOpen(false);
+
+        _service.NavigateToRelay(relayId);
+
+        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.Relay(relayId));
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+    }
+
+    [Test]
+    public void NavigateToRelay_WithExpandSidebarFalse_LeavesSidebarClosed()
+    {
+        var relayId = PublicIdentityId.New();
+        _service.SetChatsSidebarOpen(false);
+
+        _service.NavigateToRelay(relayId, expandSidebar: false);
+
+        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.Relay(relayId));
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeFalse();
+    }
 }
