@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Percolator.Relay.Adapters.Cli;
 using Percolator.Relay.Adapters.Environment;
 using Percolator.Relay.Tests.Adapters.Environment;
@@ -126,10 +128,16 @@ public sealed class ProgramSmokeTests
     public async Task RunAsync_HealthcheckToClosedPort_ReturnsUnhealthy()
     {
         // Point the probe at a port nothing listens on — a real TCP connect
-        // attempt, no mocking of the socket layer.
+        // attempt, no mocking of the socket layer. Bound from a port-0 listener
+        // then released: the probe-release race is benign here because no relay
+        // test may ever legitimately hold a non-canonical port.
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var freePort = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
         var env = new DictionaryEnvVarSource(new Dictionary<string, string>
         {
-            ["PERCOLATOR_RELAY__TRANSPORT__PORT"] = "5178",
+            ["PERCOLATOR_RELAY__TRANSPORT__PORT"] = freePort.ToString(),
         });
 
         var code = await Program.RunAsync(["healthcheck"], env);
