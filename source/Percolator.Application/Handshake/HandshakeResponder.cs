@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Connections.Events;
 using Percolator.Application.Groups;
 using Percolator.Application.Ingress;
@@ -10,6 +11,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
@@ -19,6 +21,7 @@ using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
+using Percolator.PluginSdk.Profiles;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Handshake;
@@ -49,6 +52,9 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IChannelLockService _channelLockService;
     private readonly ISessionWirePacker _wirePacker;
+    private readonly IPairwisePayloadSender _payloadSender;
+    private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
+    private readonly ILogger<HandshakeResponder> _logger;
 
     public HandshakeResponder(
         ILocalIdentityKeyStore identityKeyStore,
@@ -69,7 +75,10 @@ public sealed class HandshakeResponder : IHandshakeResponder
         PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         IPeerIdentityKeyPinStore identityKeyPinStore,
         IChannelLockService channelLockService,
-        ISessionWirePacker wirePacker)
+        ISessionWirePacker wirePacker,
+        IPairwisePayloadSender payloadSender,
+        IInitialHandshakePayloadProvider initialPayloadProvider,
+        ILogger<HandshakeResponder> logger)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -90,6 +99,9 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
+        _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
+        _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult> ReceiveInvitationAsync(
@@ -102,7 +114,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
             return DomainResult.Failure(new DomainError("CONTACT_BLOCKED", "Sender is blocked."));
         }
 
-        if (contact == null || contact.State == ContactState.PendingApproval)
+        if (contact == null || contact.State is ContactState.PendingApproval or ContactState.Rejected)
         {
             if (await IsActiveGroupCoMemberAsync(envelope, ct).ConfigureAwait(false))
             {
@@ -133,7 +145,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                         envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
                 }
 
-                return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: true, ct).ConfigureAwait(false);
+                return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: true, InvitationProvenance.LiveDrain, ct).ConfigureAwait(false);
             }
 
             await _pendingHandshakeRepo.SavePendingHandshakeAsync(
@@ -181,7 +193,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
         }
 
-        return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
+        return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, InvitationProvenance.LiveDrain, ct);
     }
 
     private async Task<bool> IsActiveGroupCoMemberAsync(InboundHandshakeEnvelope envelope, CancellationToken ct)
@@ -251,7 +263,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         DomainResult? firstFailure = null;
         foreach (var envelope in envelopes)
         {
-            var result = await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
+            var result = await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, InvitationProvenance.PendingApprovalCompletion, ct);
             if (result.IsFailure && firstFailure == null)
             {
                 firstFailure = result;
@@ -267,9 +279,16 @@ public sealed class HandshakeResponder : IHandshakeResponder
         return DomainResult.Success();
     }
 
+    private enum InvitationProvenance
+    {
+        LiveDrain,
+        PendingApprovalCompletion,
+    }
+
     private async ValueTask<DomainResult> ProcessActiveInvitationAsync(
         InboundHandshakeEnvelope envelope,
         bool isGroupCoMemberOnly,
+        InvitationProvenance provenance,
         CancellationToken ct)
     {
         var localDeviceId = envelope.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
@@ -292,6 +311,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
             : pairwiseScopedId;
 
         byte[]? decryptedToDispatch = null;
+        var committedFreshPeerInitiation = false;
         var pairwiseLockId = pairwiseScopedId;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
@@ -607,6 +627,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 await _deviceRegistrationStore.UpsertAsync(
                     envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value,
                     envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
+                // Archived = simultaneous-initiation loss: our in-flight initiation activates the peer instead — no share-back.
+                committedFreshPeerInitiation = placement == NewSessionPlacement.Active;
             }
         }
 
@@ -763,7 +785,60 @@ public sealed class HandshakeResponder : IHandshakeResponder
             }
         }
 
+        if (committedFreshPeerInitiation &&
+            provenance == InvitationProvenance.LiveDrain &&
+            !isGroupCoMemberOnly &&
+            !envelope.GroupChannelId.HasValue)
+        {
+            await TryShareBackAsync(envelope, pairwiseScopedId, ct).ConfigureAwait(false);
+        }
+
         return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Sends the responder's initial-payload share-back (e.g. ProfileCapability carrying the
+    /// profile key + delivery token) on the just-installed session — the same payload
+    /// InboundConnectionWorkflow.AcceptRequestAsync sends after approval. Non-fatal: a lost
+    /// share-back degrades to the initiator staying pending, never a new failure mode.
+    /// </summary>
+    private async Task TryShareBackAsync(
+        InboundHandshakeEnvelope envelope,
+        ChannelId channelId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var initialPayload = await _initialPayloadProvider
+                .CreateInitialPayloadAsync(envelope.RecipientIdentityId, channelId, ct).ConfigureAwait(false);
+            if (!initialPayload.HasValue)
+            {
+                return;
+            }
+
+            var sendRes = await _payloadSender.SendPairwisePayloadAsync(
+                new OutboundPayloadContext(
+                    channelId,
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderDeviceId,
+                    initialPayload.Value.AppId,
+                    initialPayload.Value.Payload,
+                    DeliveryRoute.RelayedOneToOne),
+                ct).ConfigureAwait(false);
+            if (sendRes.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Share-back after fresh peer initiation from {SenderId} failed: {Code} - {Description}",
+                    envelope.SenderIdentityId, sendRes.Error.Code, sendRes.Error.Description);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex,
+                "Non-fatal error sending share-back after fresh peer initiation from {SenderId}.",
+                envelope.SenderIdentityId);
+        }
     }
 
     /// <summary>

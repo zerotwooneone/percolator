@@ -127,7 +127,10 @@ public sealed class AppHostPipelineTests
             pendingMembershipConfirmer,
             pinStore,
             _channelLockService,
-            new FakeSessionWirePacker());
+            new FakeSessionWirePacker(),
+            _payloadSender,
+            new FakeInitialHandshakePayloadProvider(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<HandshakeResponder>.Instance);
 
         _pipeline = new InboundIngressPipeline(
             _filterService,
