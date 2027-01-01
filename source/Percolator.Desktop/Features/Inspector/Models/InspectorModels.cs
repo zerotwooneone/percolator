@@ -10,12 +10,8 @@ using Percolator.Domain.Identities;
 /// <summary>A selectable disappearing-message timer preset.</summary>
 public sealed record DisappearingTimerOption(string Label, uint Seconds)
 {
-    /// <summary>The "messages never disappear" preset; <c>Seconds == 0</c> clears the timer.</summary>
-    public static DisappearingTimerOption Off { get; } = new("Off", 0u);
-
     public static IReadOnlyList<DisappearingTimerOption> All { get; } = new[]
     {
-        Off,
         new DisappearingTimerOption("30 seconds", 30u),
         new DisappearingTimerOption("5 minutes", 300u),
         new DisappearingTimerOption("1 hour", 3600u),
@@ -25,11 +21,12 @@ public sealed record DisappearingTimerOption(string Label, uint Seconds)
     };
 
     /// <summary>
-    /// Maps a persisted timer value onto a preset — <c>null</c> selects <see cref="Off"/>;
-    /// non-preset durations return <c>null</c> so the combo stays unselected rather than lying.
+    /// Maps a persisted timer value onto a preset. <c>null</c> and non-preset durations return
+    /// <c>null</c> so the combo stays unselected rather than lying — Desktop offers no "Off"
+    /// preset even though the protocol keeps <c>null</c> timers valid.
     /// </summary>
     public static DisappearingTimerOption? ForSeconds(uint? seconds) =>
-        All.FirstOrDefault(o => o.Seconds == (seconds ?? 0u));
+        seconds is null ? null : All.FirstOrDefault(o => o.Seconds == seconds.Value);
 }
 
 /// <summary>Bindable state for the DirectPeer inspector variant.</summary>

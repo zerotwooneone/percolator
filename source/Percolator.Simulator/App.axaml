@@ -14,5 +14,9 @@
 
     <Application.Styles>
         <sty:FluentAvaloniaTheme />
+        <!-- App icon for every Window subclass — :is() required (UI-8). -->
+        <Style Selector=":is(Window)">
+            <Setter Property="Icon" Value="/Assets/percolator.ico" />
+        </Style>
     </Application.Styles>
 </Application>

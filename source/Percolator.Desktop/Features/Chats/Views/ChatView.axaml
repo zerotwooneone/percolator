@@ -6,32 +6,14 @@
              xmlns:common="using:Percolator.Desktop.Common.Controls"
              xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
-             xmlns:shellvm="using:Percolator.Desktop.Features.Shell.ViewModels"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatView"
              x:DataType="vm:ChatViewModel">
 
-    <!-- Wave 3 composition: one 48px header (☰ | peer pill | route badge | timer |
+    <!-- Wave 3 composition: one 48px header (peer avatar + title | timer |
          introduce | inspector toggle) + intro banner + transfers strip + F2
          transcript surface + F3 composer. Message chrome lives in the bubble
          control/theme; scroll mechanics live in ChatTranscriptView code-behind. -->
     <UserControl.Styles>
-        <Style Selector="Button.header-peer-pill">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Padding" Value="6,4" />
-            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
-        </Style>
-        <Style Selector="Button.header-peer-pill">
-            <Style Selector="^:pointerover /template/ ContentPresenter">
-                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
-            </Style>
-        </Style>
-        <Style Selector="Border.route-badge">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="{StaticResource OverlayCornerRadius}" />
-            <Setter Property="Padding" Value="6,1" />
-        </Style>
         <Style Selector="Button.header-inspector-toggle">
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
         </Style>
@@ -42,55 +24,35 @@
 
     <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
-        <!-- 0. Unified conversation header (B2). The ☰ routes to the shell VM via $parent[Window]. -->
+        <!-- 0. Unified conversation header (B2). Sidebar collapse is driven by
+             re-clicking the active relay tile or Ctrl+B — no header hamburger. -->
         <Border Grid.Row="0"
                 Height="48"
                 Padding="8,0"
                 BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1">
-            <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                <Button Grid.Column="0"
-                        Classes="shell-icon"
-                        Command="{Binding $parent[Window].((shellvm:MainWindowViewModel)DataContext).ToggleChatsSidebarCommand}"
-                        ToolTip.Tip="Toggle chats sidebar">
-                    <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="14" />
-                </Button>
+            <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                <StackPanel Grid.Column="0"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            VerticalAlignment="Center"
+                            Margin="8,0,0,0">
+                    <common:PeerAvatar DisplayName="{Binding ConversationTitle}"
+                                       IdentityKeyHex="{Binding HeaderIdentityKeyHex}"
+                                       AvatarBytes="{Binding ConversationAvatarBytes}"
+                                       AvatarSize="28"
+                                       ShowPresence="False" />
+                    <TextBlock Text="{Binding ConversationTitle}"
+                               Theme="{StaticResource BodyStrongTextBlockStyle}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               MaxWidth="320" />
+                </StackPanel>
 
-                <Button Grid.Column="1"
-                        Classes="header-peer-pill"
-                        HorizontalAlignment="Left"
-                        Margin="8,0,0,0"
-                        Command="{Binding OpenInspectorCommand}"
-                        ToolTip.Tip="Open conversation details">
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <common:PeerAvatar DisplayName="{Binding ConversationTitle}"
-                                           IdentityKeyHex="{Binding HeaderIdentityKeyHex}"
-                                           AvatarBytes="{Binding ConversationAvatarBytes}"
-                                           AvatarSize="28"
-                                           ShowPresence="False" />
-                        <TextBlock Text="{Binding ConversationTitle}"
-                                   Theme="{StaticResource BodyStrongTextBlockStyle}"
-                                   VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis"
-                                   MaxWidth="320" />
-                        <TextBlock Text="⌄"
-                                   FontSize="10"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-
-                <StackPanel Grid.Column="2"
+                <StackPanel Grid.Column="1"
                             Orientation="Horizontal"
                             Spacing="8"
                             VerticalAlignment="Center">
-
-                    <!-- Delivery route badge -->
-                    <Border Classes="route-badge" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding RouteBadgeText}"
-                                   Theme="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </Border>
 
                     <!-- Persisted disappearing-message timer (A3) -->
                     <StackPanel Orientation="Horizontal"

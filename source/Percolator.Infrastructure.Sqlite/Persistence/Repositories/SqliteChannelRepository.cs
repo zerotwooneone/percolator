@@ -205,6 +205,26 @@ public sealed class SqliteChannelRepository : IChannelRepository
         ArgumentNullException.ThrowIfNull(channel);
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
+        var attemptedInsert = await UpsertDirectAsync(db, channel, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException) when (attemptedInsert)
+        {
+            // Loser of a concurrent-insert race on the deterministic ChannelId PK:
+            // the row now exists — retry once on a fresh context where the update
+            // branch applies idempotently.
+            await using var retry = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            await UpsertDirectAsync(retry, channel, cancellationToken).ConfigureAwait(false);
+            await retry.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <returns><c>true</c> when the insert branch ran (the row was absent at read time).</returns>
+    private static async Task<bool> UpsertDirectAsync(
+        PercolatorDbContext db, DirectChannel channel, CancellationToken cancellationToken)
+    {
         var channelIdGuid = channel.Id.Value;
         var ownerGuid = channel.OwnerIdentityId.Value;
         var remoteGuid = channel.RemotePeerId.Value;
@@ -212,6 +232,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var existing = await db.ChatChannels
             .FirstOrDefaultAsync(c => c.Id == channelIdGuid, cancellationToken);
 
+        var inserted = false;
         if (existing == null)
         {
             var entity = new ChatChannelEntity
@@ -230,6 +251,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
             await db.ChatChannels.AddAsync(entity, cancellationToken);
+            inserted = true;
         }
         else
         {
@@ -241,7 +263,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return inserted;
     }
 
     public async Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default)

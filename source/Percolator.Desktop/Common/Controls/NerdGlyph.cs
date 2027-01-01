@@ -35,6 +35,10 @@ public enum NerdGlyph
     ThemeLightDark = 0xF050E,   // md-theme_light_dark
     AccountSwitch = 0xF0019,    // md-account_switch
     AccountEdit = 0xF06BC,      // md-account_edit
+    Account = 0xF0004,          // md-account
+    AccountGroup = 0xF0009,     // md-account_group
+    FormatListBulleted = 0xF0279, // md-format_list_bulleted
+    Pin = 0xF0403,              // md-pin
     ShareVariant = 0xF0497,     // md-share_variant
     Logout = 0xF0343,           // md-logout
     Magnify = 0xF0349           // md-magnify

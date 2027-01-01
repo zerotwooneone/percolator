@@ -9,14 +9,6 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 
 /// <summary>
-/// Route classification indicating whether communication is direct peer-to-peer or routed through a relay.
-/// </summary>
-public enum ConversationRouteType
-{
-    Relayed
-}
-
-/// <summary>
 /// Delivery state for outbound connection attempts and conversation reachability.
 /// </summary>
 public enum ConversationDeliveryStatus
@@ -35,14 +27,10 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     public ChannelId? ConversationId { get; }
     public PublicIdentityId PeerOrGroupId { get; }
     public ConversationChannelKind Kind { get; }
-    public ConversationRouteType RouteType { get; }
     public PublicIdentityId? RelayId { get; }
 
     [ObservableProperty]
     private string _displayName;
-
-    [ObservableProperty]
-    private string? _avatarHash;
 
     /// <summary>Peer-published PNG avatar; null falls back to identicon rendering ([UISS-002]).</summary>
     [ObservableProperty]
@@ -78,35 +66,41 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     [ObservableProperty]
     private bool _isMuted;
 
+    /// <summary>Pin flag enriched canonically by ConversationStateService ([UISS-011]);
+    /// pinned rows sort above unpinned rows in the unified sidebar list.</summary>
+    [ObservableProperty]
+    private bool _isPinned;
+
+    public bool IsDirect => Kind == ConversationChannelKind.Direct;
+    public bool IsGroup => Kind == ConversationChannelKind.Group;
+
     public ConversationSummaryModel(
         ChannelId? conversationId,
         PublicIdentityId peerOrGroupId,
         string displayName,
         ConversationChannelKind kind,
-        ConversationRouteType routeType,
         PublicIdentityId? relayId,
         string lastMessageSnippet,
         DateTimeOffset lastActivityUtc,
         int unreadCount = 0,
         bool isPendingOutbound = false,
         ConversationDeliveryStatus deliveryStatus = ConversationDeliveryStatus.None,
-        string? avatarHash = null,
         byte[]? avatarBytes = null,
-        bool isMuted = false)
+        bool isMuted = false,
+        bool isPinned = false)
     {
         ConversationId = conversationId;
         PeerOrGroupId = peerOrGroupId;
         Kind = kind;
         _displayName = string.IsNullOrWhiteSpace(displayName) ? $"Peer {peerOrGroupId.Value:N}"[..12] : displayName;
-        RouteType = routeType;
         RelayId = relayId;
         _lastMessageSnippet = lastMessageSnippet;
         _lastActivityUtc = lastActivityUtc;
         _unreadCount = unreadCount;
         _isPendingOutbound = isPendingOutbound;
         _deliveryStatus = deliveryStatus;
-        _avatarHash = avatarHash;
         _avatarBytes = avatarBytes;
         _isMuted = isMuted;
+        _isPinned = isPinned;
     }
 }

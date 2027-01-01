@@ -19,6 +19,7 @@
         <KeyBinding Gesture="Ctrl+P" Command="{Binding OpenQuickSwitcherCommand}" />
         <KeyBinding Gesture="Ctrl+Shift+L" Command="{Binding LockSessionCommand}" />
         <KeyBinding Gesture="Ctrl+I" Command="{Binding ToggleInspectorCommand}" />
+        <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleChatsSidebarCommand}" />
     </Window.KeyBindings>
 
     <!-- Outer drawer: right-anchored Profile & Connection Inspector ([VIEW-003]).
@@ -40,7 +41,8 @@
             <transports:TransportsSidebarView Grid.Column="0" DataContext="{Binding TransportsSidebar}" />
 
             <!-- Right Sidebar (240px): contextual chats. Inline above 850px,
-                 slide-out drawer with hamburger toggle below. -->
+                 slide-out drawer below — toggled by re-clicking the active
+                 relay tile or Ctrl+B. -->
             <SplitView x:Name="ChatsSidebarSplitView"
                        Grid.Column="1"
                        PanePlacement="Left"
@@ -53,41 +55,22 @@
                     <chats:ChatsSidebarView DataContext="{Binding ChatsSidebar}" />
                 </SplitView.Pane>
 
-                <!-- Content Area: header, message list placeholder, chat composer -->
-                <Grid RowDefinitions="Auto,*,Auto"
+                <!-- Content Area: conversation / pending requests / welcome -->
+                <Grid RowDefinitions="*"
                       Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
 
-                    <!-- Content header: sidebar toggle only — conversation chrome (title,
-                         route badge, timer, inspector toggle) lives in ChatView's unified
-                         header, so this bar hides whenever a conversation is active. -->
-                    <Border Grid.Row="0"
-                            BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                            BorderThickness="0,0,0,1"
-                            Padding="8,4"
-                            IsVisible="{Binding CurrentChat, Converter={x:Static ObjectConverters.IsNull}}">
-                        <Button Classes="shell-icon"
-                                Command="{Binding ToggleChatsSidebarCommand}"
-                                ToolTip.Tip="Toggle chats sidebar">
-                            <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="16" />
-                        </Button>
-                    </Border>
-
                     <!-- Active Conversation: ChatView -->
-                    <Panel Grid.Row="1"
-                           Grid.RowSpan="2"
-                           IsVisible="{Binding CurrentChat, Converter={x:Static ObjectConverters.IsNotNull}}">
+                    <Panel IsVisible="{Binding CurrentChat, Converter={x:Static ObjectConverters.IsNotNull}}">
                         <chats:ChatView DataContext="{Binding CurrentChat}" />
                     </Panel>
 
                     <!-- Pending Requests in-window pane -->
-                    <Panel Grid.Row="1"
-                           Grid.RowSpan="2"
-                           IsVisible="{Binding IsPendingRequestsVisible}">
+                    <Panel IsVisible="{Binding IsPendingRequestsVisible}">
                         <transports:PendingRequestsPanelView DataContext="{Binding PendingRequests}" />
                     </Panel>
 
                     <!-- Message list placeholder / welcome empty state -->
-                    <Grid Grid.Row="1"
+                    <Grid
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
                           IsVisible="{Binding IsWelcomeVisible}">

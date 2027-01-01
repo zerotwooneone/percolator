@@ -32,7 +32,7 @@ Because every 1-to-1 conversation and Group V2 channel in Percolator routes thro
     - Right-clicking a folder opens a menu to *"Rename Folder"* or *"Ungroup Folder"*.
   - **Right-Click Context Menu (Relay)**:
     - *"Relay Details"* (opens the right-anchored Inspector drawer), *"Share My Invitation"*, *"Reconnect"*, *"Remove Relay"*.
-  - **Selection**: Clicking a Relay selects it, populating the Right Sidebar with that Relay's pinned **Direct Messages** and **Groups** sections.
+  - **Selection**: Clicking a Relay selects it, populating the Right Sidebar with that Relay's unified conversation list. Clicking the already-selected Relay toggles the Right Sidebar collapsed/open (also `Ctrl+B`); selecting a different Relay always selects and expands.
 - **Bottom Zone: Connection Controls & Global Pending Requests**:
   - **Add Connection (`+`) Button**:
     - Prominently anchored above `[Pending Requests]`.
@@ -49,35 +49,31 @@ Because every 1-to-1 conversation and Group V2 channel in Percolator routes thro
 
 ---
 
-### 2. Right Sidebar (Relay Conversations: Pinned Direct Messages & Groups)
+### 2. Right Sidebar (Unified Relay Conversation List)
 
-Displays all conversations hosted on the **currently selected Relay** in the Left Sidebar, partitioned into two collapsible sections:
+Displays all conversations hosted on the **currently selected Relay** in the Left Sidebar as **one unified list** mixing 1-to-1 and Group V2 conversations:
 
-- **Top Section (Pinned): `Direct Messages`**:
-  - Always pinned at the top of the Relay's conversation list, with an inline `+` button (*"Connect or Share Invite on this Relay"*).
-  - Lists all 1-to-1 pairwise conversations scoped to the selected Relay (`avatar`, `display name`, `last message snippet`, `timestamp`, and `unread badge`).
-  - **Outbound-Pending Placeholders**: Displays initiated 1-to-1 invitations waiting for the remote peer's acceptance, badged *"Pending..."*.
-  - **Strict Inbound Exclusion**: Inbound unsolicited requests **never** appear here; they reside solely in `[Pending Requests]`.
-- **Bottom Section: `Groups`**:
-  - Positioned directly below `Direct Messages`, with an inline `+` button (*"Create Group on this Relay"*).
-  - Lists all invite-only E2EE Group V2 conversations hosted on the selected Relay.
-- **Drag-and-Drop Reordering**:
-  - Conversations can be reordered vertically within their respective section (`Direct Messages` or `Groups`), with sort order persisted per Relay per persona.
+- **Filter Row**: Icon-toggle buttons above the list filter the view to **All** (default), **Direct only**, or **Groups only**. Group rows carry a small group badge on the avatar. Adjacent `+` actions open *"Connect or Share Invite on this Relay"* and *"Create Group on this Relay"*.
+- **Ordering**: Conversations sort pinned-first, then by most recent activity. The row context menu offers **Pin / Unpin** (persisted per persona), **Contact / Group Info**, **Mute / Unmute Notifications**, **Clear History**, and **Delete Contact** / **Leave Group**.
+- Each row shows `avatar`, `display name`, `pin indicator`, `last message snippet`, and `unread badge`.
+- **Outbound-Pending Placeholders**: Displays initiated 1-to-1 invitations waiting for the remote peer's acceptance, badged *"Pending"*.
+- **Strict Inbound Exclusion**: Inbound unsolicited requests **never** appear here; they reside solely in `[Pending Requests]`.
 - **Empty States**:
-  - *No Relay Linked*: *"Link or host a Relay using '+' to start chatting."*
-  - *Relay Selected, No Chats Yet*: *"No conversations on this Relay yet. Share an invitation or create a group."*
+  - *No Relay Selected*: *"Select a relay to view its channels."*
+  - *All filter, no chats*: *"No conversations on this relay."*
+  - *Direct filter, no chats*: *"No direct messages on this relay."*
+  - *Groups filter, no chats*: *"No groups on this relay."*
 
 ---
 
 ### 3. Content Area (Conversation & Messaging Experience)
 
 - **Header**:
-  - Shows conversation display name, avatar, hosting Relay pill, disappearing message timer indicator, and active status.
+  - Shows conversation display name, avatar, disappearing message timer indicator, and active status. (Every conversation is relay-routed, so no routing badge is shown.)
   - **Pending Acceptance Banner**: For outbound-pending 1-to-1 connections, displays an informational banner: *"Waiting for peer to accept connection request."*
-  - Clicking the header title or avatar (or pressing `Ctrl+I`) opens the **Right-Anchored Profile, Group & Relay Inspector**.
-  - Top-right icon button toggles the Inspector drawer open and closed.
+  - The header title is not clickable; a top-right icon button (or `Ctrl+I`) toggles the **Right-Anchored Profile, Group & Relay Inspector**.
 - **Empty State (Content Area)**:
-  - When no conversation is selected, displays a centered welcome screen with the Percolator emblem, active persona display name, and keyboard shortcut cheatsheet (`Ctrl+K` Quick-Switcher across all Relays, `Ctrl+I` Inspector, `Ctrl+Shift+L` Lock Session).
+  - When no conversation is selected, displays a centered welcome screen with the Percolator emblem, active persona display name, and keyboard shortcut cheatsheet (`Ctrl+K` Quick-Switcher across all Relays, `Ctrl+B` toggle conversation sidebar, `Ctrl+I` Inspector, `Ctrl+Shift+L` Lock Session).
 - **Message List & Item Presentation (Placeholder)**:
   - Visual and interaction design for sent/received message bubbles (receipts, reactions, quotes, edits, tombstones) will be detailed in a dedicated design turn.
 - **P2P Swarm File Transfer Surface (High-Level Plan)**:

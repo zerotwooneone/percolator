@@ -134,9 +134,6 @@ public sealed partial class ChatViewModel : ViewModelBase
     private string _headerIdentityKeyHex = string.Empty;
 
     [ObservableProperty]
-    private ConversationRouteType _routeType = ConversationRouteType.Relayed;
-
-    [ObservableProperty]
     private bool _isPendingOutbound;
 
     [ObservableProperty]
@@ -208,8 +205,6 @@ public sealed partial class ChatViewModel : ViewModelBase
     /// <summary>Picker-factory seam shared with <see cref="ChatComposerViewModel"/> — the transcript
     /// host uses it for the bubble reaction picker (F1/F4).</summary>
     public Func<EmojiPickerViewModel> EmojiPickerViewModelFactory => _emojiPickerViewModelFactory;
-
-    public string RouteBadgeText => RouteType == ConversationRouteType.Relayed ? "Relayed" : RouteType.ToString();
 
     public ChatViewModel(
         ChannelId channelId,
@@ -892,16 +887,15 @@ public sealed partial class ChatViewModel : ViewModelBase
     private void UpdateConversationMetadata()
     {
         var match = FindConversation();
+        ObserveMetadataSource(match);
         if (match != null)
         {
             ConversationTitle = match.DisplayName;
-            RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
             Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
             _remotePeerId = Is1To1Conversation ? match.PeerOrGroupId : null;
             ConversationAvatarBytes = match.AvatarBytes;
             HeaderIdentityKeyHex = (_remotePeerId is { } pid ? pid.Value : _channelId.Value).ToString("N");
-            OnPropertyChanged(nameof(RouteBadgeText));
             _ = RefreshSafetyNumberStateAsync(CancellationToken.None);
 
             // The open-time unread baseline for the transcript divider — captured before
@@ -939,6 +933,41 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private ConversationSummaryModel? FindConversation() =>
         _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+
+    // In-place canonical mutations (SyncInPlace) don't emit ObserveChanged — subscribing
+    // to the matched model's own PropertyChanged keeps the header title/avatar live.
+    private ConversationSummaryModel? _metadataSource;
+
+    private void ObserveMetadataSource(ConversationSummaryModel? match)
+    {
+        if (ReferenceEquals(_metadataSource, match))
+        {
+            return;
+        }
+
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged -= OnMetadataSourcePropertyChanged;
+        }
+
+        _metadataSource = match;
+
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged += OnMetadataSourcePropertyChanged;
+        }
+    }
+
+    private void OnMetadataSourcePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ConversationSummaryModel.DisplayName)
+            or nameof(ConversationSummaryModel.AvatarBytes)
+            or nameof(ConversationSummaryModel.IsPendingOutbound)
+            or nameof(ConversationSummaryModel.DeliveryStatus))
+        {
+            UpdateConversationMetadata();
+        }
+    }
 
     /// <summary>
     /// DESK-12: loads the pin-store verification state for the remote peer so the
@@ -1703,6 +1732,12 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     protected override void DisposeCore()
     {
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged -= OnMetadataSourcePropertyChanged;
+            _metadataSource = null;
+        }
+
         Composer.MessageSent -= OnComposerMessageSent;
         Composer.TransfersChanged -= OnComposerTransfersChanged;
         Composer.ReviewSafetyNumberRequested -= OnComposerReviewSafetyNumber;

@@ -92,40 +92,23 @@ public sealed class GroupAvatarCacheTests
                 new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length)));
     }
 
-    private static string HintFor(byte[] serializedRef) =>
-        Convert.ToHexString(SHA256.HashData(serializedRef))[..16];
-
     [Test]
-    public async Task GetAvatarAsync_MatchingHint_SkipsProfileQueryAndBlobIO()
+    public async Task GetAvatarAsync_SameReference_RevalidatesProfileButSkipsRedownload()
     {
+        // Every call resolves the profile so a changed reference can never be shadowed
+        // by a stale entry — only the blob download is skipped on a ref-hash match.
         GivenProfile(new GroupAvatarState.Custom(
             new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
         GivenDownload(PngA);
 
-        var first = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
-        var second = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
+        var first = await _cache.GetAvatarAsync(Channel);
+        var second = await _cache.GetAvatarAsync(Channel);
 
         first.Should().Equal(PngA);
         second.Should().Equal(PngA);
         _profileQuery.Verify(
             q => q.GetGroupProfileAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()),
-            Times.Once);
-        _blobStorage.Verify(
-            b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
-            Times.Once);
-    }
-
-    [Test]
-    public async Task GetAvatarAsync_NewHintSameReference_ReturnsCachedBytesWithoutRedownload()
-    {
-        GivenProfile(new GroupAvatarState.Custom(
-            new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
-        GivenDownload(PngA);
-
-        await _cache.GetAvatarAsync(Channel, "stale-hint");
-        var result = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
-
-        result.Should().Equal(PngA);
+            Times.Exactly(2));
         _blobStorage.Verify(
             b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
             Times.Once);
@@ -148,10 +131,10 @@ public sealed class GroupAvatarCacheTests
             .ReturnsAsync(() => DomainResult<BlobDownloadResult>.Success(
                 new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length)));
 
-        await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
+        await _cache.GetAvatarAsync(Channel);
         serialized = SerializedRefB;
         png = PngB;
-        var result = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefB));
+        var result = await _cache.GetAvatarAsync(Channel);
 
         result.Should().Equal(PngB);
         _blobStorage.Verify(
@@ -170,43 +153,21 @@ public sealed class GroupAvatarCacheTests
                 Channel, "Group", null, avatar, null, Array.Empty<GroupMemberReadModel>(), TrustedEndpoint));
         GivenDownload(PngA);
 
-        await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
+        await _cache.GetAvatarAsync(Channel);
 
-        // A matching hint is the fast path — the caller (ConversationStateService) only
-        // consults the cache with the *current* read-model hash, which is null once the
-        // avatar clears. A fresh hint forces the profile query that performs eviction.
         avatar = new GroupAvatarState.None();
-        var cleared = await _cache.GetAvatarAsync(Channel, "new-hint-after-clear");
+        var cleared = await _cache.GetAvatarAsync(Channel);
         cleared.Should().BeNull();
 
         // Eviction is proven by the follow-up fetch performing a real download again —
         // a lingering entry would hit its ref-hash match and skip the blob call.
         avatar = new GroupAvatarState.Custom(
             new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32));
-        var restored = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
+        var restored = await _cache.GetAvatarAsync(Channel);
         restored.Should().Equal(PngA);
         _blobStorage.Verify(
             b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
             Times.Exactly(2));
-    }
-
-    [Test]
-    public async Task GetAvatarAsync_NullHint_ResolvesProfileWithoutEvicting()
-    {
-        // Regression for the inspector delegation path: null is "no hint", never
-        // an eviction signal — the call must still resolve and cache the avatar.
-        GivenProfile(new GroupAvatarState.Custom(
-            new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
-        GivenDownload(PngA);
-
-        var result = await _cache.GetAvatarAsync(Channel, avatarHashHint: null);
-        result.Should().Equal(PngA);
-
-        var again = await _cache.GetAvatarAsync(Channel, avatarHashHint: null);
-        again.Should().Equal(PngA);
-        _blobStorage.Verify(
-            b => b.DownloadBlobAsync(It.IsAny<BlobDownloadRequest>(), null, It.IsAny<CancellationToken>()),
-            Times.Once);
     }
 
     [Test]
@@ -231,7 +192,7 @@ public sealed class GroupAvatarCacheTests
             new EncryptedGroupAvatar(SerializedRefA, 5, "image/png", 32, 32)));
         GivenDownload(PngA);
 
-        var result = await _cache.GetAvatarAsync(Channel, HintFor(SerializedRefA));
+        var result = await _cache.GetAvatarAsync(Channel);
 
         result.Should().BeNull("the blob endpoint is peer-supplied — only the channel's relay or a persona-linked relay may be dialed");
         _blobStorage.Verify(
@@ -246,7 +207,7 @@ public sealed class GroupAvatarCacheTests
             .Setup(q => q.GetGroupProfileAsync(Channel, It.IsAny<CancellationToken>()))
             .ReturnsAsync((GroupProfileReadModel?)null);
 
-        var result = await _cache.GetAvatarAsync(Channel, "any-hint");
+        var result = await _cache.GetAvatarAsync(Channel);
 
         result.Should().BeNull();
         _blobStorage.Verify(

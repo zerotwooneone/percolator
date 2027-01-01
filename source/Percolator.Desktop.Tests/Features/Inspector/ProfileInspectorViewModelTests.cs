@@ -314,7 +314,7 @@ public sealed class ProfileInspectorViewModelTests
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
         _conversations.BackingList.Add(new ConversationSummaryModel(
             ChannelId.New(), activePeer, "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, relayId: null, lastMessageSnippet: "",
+            relayId: null, lastMessageSnippet: "",
             lastActivityUtc: DateTimeOffset.UtcNow, avatarBytes: png));
         _peerContactQueryMock
             .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
@@ -490,10 +490,10 @@ public sealed class ProfileInspectorViewModelTests
         var convA = ChannelId.New();
         var convB = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            convA, peerA, "A", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            convA, peerA, "A", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            convB, peerB, "B", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            convB, peerB, "B", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerA));
@@ -532,7 +532,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _actionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
@@ -551,7 +551,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -569,31 +569,14 @@ public sealed class ProfileInspectorViewModelTests
     }
 
     [Test]
-    public async Task SelectedTimerOption_OffPreset_ClearsTimer()
+    public void TimerOptions_HasNoOffPreset_AndNullTimerStaysUnselected()
     {
-        using var vm = CreateViewModel();
-        var peerId = PublicIdentityId.New();
-        var channelId = ChannelId.New();
-        _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
-            null, "", DateTimeOffset.UtcNow));
+        var options = Percolator.Desktop.Features.Inspector.Models.DisappearingTimerOption.All;
 
-        var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _actionsMock
-            .Setup(a => a.SetDisappearingTimerAsync(channelId, It.IsAny<uint?>(), It.IsAny<CancellationToken>()))
-            .Callback<ChannelId, uint?, CancellationToken>((_, s, _) => applied.TrySetResult(s))
-            .ReturnsAsync(DomainResult.Success());
-        // Seed an active timer so selecting Off is a real state change (no-op selection
-        // short-circuits inside OnSelectedTimerOptionChanged when the value is already Off).
-        _actionsMock
-            .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(300u);
-
-        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
-        vm.SelectedTimerOption = Percolator.Desktop.Features.Inspector.Models.DisappearingTimerOption.Off;
-
-        var appliedSeconds = await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        appliedSeconds.Should().BeNull("the Off preset clears the timer (null → disabled)");
+        options.Should().NotContain(o => o.Seconds == 0,
+            "Desktop offers no 'Off' preset even though the protocol keeps null timers valid");
+        Percolator.Desktop.Features.Inspector.Models.DisappearingTimerOption.ForSeconds(null)
+            .Should().BeNull("a null persisted timer leaves the combo unselected rather than lying");
     }
 
     [Test]
@@ -603,7 +586,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _actionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
@@ -853,7 +836,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         var muteApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

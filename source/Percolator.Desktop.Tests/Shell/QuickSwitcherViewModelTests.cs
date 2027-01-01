@@ -81,7 +81,6 @@ public sealed class QuickSwitcherViewModelTests
             peerOrGroupId: new PublicIdentityId(Guid.NewGuid()),
             displayName: displayName,
             kind: kind,
-            routeType: ConversationRouteType.Relayed,
             relayId: relayId,
             lastMessageSnippet: "",
             lastActivityUtc: DateTimeOffset.UtcNow));

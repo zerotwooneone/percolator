@@ -312,7 +312,7 @@ public sealed class RelayStateService : IRelayStateService
         }
         else if (!selectionIsLiveRelay)
         {
-            _navigationService.NavigateToRelay(firstRelayId.Value);
+            _navigationService.NavigateToRelay(firstRelayId.Value, expandSidebar: false);
         }
     }
 

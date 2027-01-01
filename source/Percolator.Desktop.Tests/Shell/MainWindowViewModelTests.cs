@@ -128,9 +128,9 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
-            new Mock<IDesktopSettingsRepository>().Object,
             new Mock<IInspectorActionService>().Object,
             new Mock<IConversationMuteStateService>().Object,
+            new Mock<IConversationPinStateService>().Object,
             TimeProvider.System,
             NullLogger<ChatsSidebarViewModel>.Instance);
 

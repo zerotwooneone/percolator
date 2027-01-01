@@ -44,6 +44,7 @@ public sealed class ConversationStateService : IConversationStateService
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IGroupAvatarCache _groupAvatarCache;
     private readonly IConversationMuteStateService _muteState;
+    private readonly IConversationPinStateService _pinState;
     private readonly ILogger<ConversationStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -68,6 +69,7 @@ public sealed class ConversationStateService : IConversationStateService
         IPersonaAvatarCache avatarCache,
         IGroupAvatarCache groupAvatarCache,
         IConversationMuteStateService muteState,
+        IConversationPinStateService pinState,
         IEventSubscriber eventSubscriber,
         ILogger<ConversationStateService> logger,
         TimeProvider timeProvider)
@@ -79,6 +81,7 @@ public sealed class ConversationStateService : IConversationStateService
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _groupAvatarCache = groupAvatarCache ?? throw new ArgumentNullException(nameof(groupAvatarCache));
         _muteState = muteState ?? throw new ArgumentNullException(nameof(muteState));
+        _pinState = pinState ?? throw new ArgumentNullException(nameof(pinState));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -103,6 +106,40 @@ public sealed class ConversationStateService : IConversationStateService
                     {
                         match.IsMuted = evt.State.IsMutedAt(_timeProvider.GetUtcNow());
                     }
+
+                    // Invalidate any in-flight fetch that read the pre-write setting (its
+                    // commit would silently revert this flip), then re-request a reload so
+                    // the canonical row converges on the persisted state.
+                    _loadGeneration++;
+                    TriggerReload(evt.OwnerId);
+                }
+            }))
+            .AddTo(ref _bag);
+
+        // Pin changes funnel through ConversationPinChanged the same way — flip the flag,
+        // then re-sort in place so ObservableListDiff emits the Move for the row's new rank.
+        pinState.ConversationPinChanged
+            .Subscribe(evt => OnUiThread.Post(() =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || evt.OwnerId != _activePersonaId)
+                    {
+                        return;
+                    }
+
+                    var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId);
+                    if (match != null)
+                    {
+                        match.IsPinned = evt.IsPinned;
+                        SortInPlace(_conversationsList);
+                    }
+
+                    // Invalidate any in-flight fetch that read the pre-write setting (its
+                    // commit would silently revert this flip), then re-request a reload so
+                    // the canonical row converges on the persisted state.
+                    _loadGeneration++;
+                    TriggerReload(evt.OwnerId);
                 }
             }))
             .AddTo(ref _bag);
@@ -148,10 +185,10 @@ public sealed class ConversationStateService : IConversationStateService
                     {
                         lock (_lock)
                         {
-                            var match = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == evt.RemotePeerId && c.IsPendingOutbound);
+                            var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId && c.IsPendingOutbound);
                             if (match != null)
                             {
-                                _logger.LogInformation("Transitioning pending conversation for peer {PeerId} to Connected on DirectChannelActivatedEvent", evt.RemotePeerId);
+                                _logger.LogInformation("Transitioning pending conversation {ChannelId} to Connected on DirectChannelActivatedEvent", evt.ChannelId);
                                 match.IsPendingOutbound = false;
                                 match.DeliveryStatus = ConversationDeliveryStatus.Connected;
                                 match.LastMessageSnippet = "Connected.";
@@ -437,7 +474,7 @@ public sealed class ConversationStateService : IConversationStateService
 
             try
             {
-                var (conversations, profiles, avatarByPeer, mutedChannels) =
+                var (conversations, profiles, avatarByPeer, mutedChannels, pinnedChannels) =
                     await OffUiThread.RunAsync(t => FetchConversationsAsync(personaId, t), linkedCts.Token)
                         .ConfigureAwait(false);
 
@@ -464,27 +501,21 @@ public sealed class ConversationStateService : IConversationStateService
                                 peerId,
                                 title,
                                 conv.Kind,
-                                ConversationRouteType.Relayed,
                                 relayId: conv.RelayIdentityId,
                                 lastMessageSnippet: conv.LastMessageSnippet,
                                 lastActivityUtc: DateTimeOffset.FromUnixTimeMilliseconds((long)conv.LastActivityTimestampUnixMs),
                                 unreadCount: conv.UnreadCount,
-                                isPendingOutbound: false,
+                                isPendingOutbound: conv.IsPendingAcceptance,
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
-                                avatarHash: conv.AvatarHash,
                                 avatarBytes: avatarByPeer.GetValueOrDefault(peerId),
-                                isMuted: mutedChannels.Contains(conv.ChannelId)));
+                                isMuted: mutedChannels.Contains(conv.ChannelId),
+                                isPinned: pinnedChannels.Contains(conv.ChannelId)));
                         }
-    
-                        // Preserve existing pending outbound items that haven't established connection yet
-                        foreach (var pending in _conversationsList.Where(c => c.IsPendingOutbound))
-                        {
-                            if (!desired.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
-                            {
-                                desired.Add(pending);
-                            }
-                        }
-    
+
+                        // Canonical ordering lives here ([UISS-011]): pinned first, then
+                        // recency — SyncInPlace emits Moves so the sidebar re-sorts live.
+                        SortModels(desired);
+
                         ObservableListDiff.SyncInPlace(
                             _conversationsList,
                             desired,
@@ -492,7 +523,6 @@ public sealed class ConversationStateService : IConversationStateService
                             (existing, wanted) =>
                             {
                                 existing.DisplayName = wanted.DisplayName;
-                                existing.AvatarHash = wanted.AvatarHash;
                                 existing.AvatarBytes = wanted.AvatarBytes;
                                 existing.LastMessageSnippet = wanted.LastMessageSnippet;
                                 existing.LastActivityUtc = wanted.LastActivityUtc;
@@ -500,6 +530,7 @@ public sealed class ConversationStateService : IConversationStateService
                                 existing.IsPendingOutbound = wanted.IsPendingOutbound;
                                 existing.DeliveryStatus = wanted.DeliveryStatus;
                                 existing.IsMuted = wanted.IsMuted;
+                                existing.IsPinned = wanted.IsPinned;
                             });
 
                         return true;
@@ -532,7 +563,8 @@ public sealed class ConversationStateService : IConversationStateService
     private async Task<(IReadOnlyList<ConversationSummaryReadModel> Conversations,
                         IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> Profiles,
                         Dictionary<PublicIdentityId, byte[]?> Avatars,
-                        HashSet<ChannelId> MutedChannels)> FetchConversationsAsync(
+                        HashSet<ChannelId> MutedChannels,
+                        HashSet<ChannelId> PinnedChannels)> FetchConversationsAsync(
         PublicIdentityId personaId,
         CancellationToken ct)
     {
@@ -567,23 +599,46 @@ public sealed class ConversationStateService : IConversationStateService
         // Group avatars ride the same pipeline ([UISS-011]): the hash-keyed cache makes
         // reloads cheap and SyncInPlace never wipes group AvatarBytes to null. Seeded
         // under the synthetic channel-id key the desired build resolves for groups.
-        foreach (var conv in conversations.Where(c => c.Kind == ConversationChannelKind.Group))
+        var groupConversations = conversations.Where(c => c.Kind == ConversationChannelKind.Group).ToList();
+        var groupAvatars = await Task.WhenAll(
+            groupConversations.Select(c => _groupAvatarCache.GetAvatarAsync(c.ChannelId, ct))).ConfigureAwait(false);
+        for (var i = 0; i < groupConversations.Count; i++)
         {
-            avatarByPeer[new PublicIdentityId(conv.ChannelId.Value)] =
-                await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, conv.AvatarHash, ct).ConfigureAwait(false);
+            avatarByPeer[new PublicIdentityId(groupConversations[i].ChannelId.Value)] = groupAvatars[i];
         }
 
-        var mutedChannels = new HashSet<ChannelId>();
         var nowUtc = _timeProvider.GetUtcNow();
-        foreach (var conv in conversations)
+        var muteResults = await Task.WhenAll(
+            conversations.Select(c => _muteState.IsMutedAsync(personaId, c.ChannelId, nowUtc, ct))).ConfigureAwait(false);
+        var mutedChannels = new HashSet<ChannelId>();
+        for (var i = 0; i < conversations.Count; i++)
         {
-            if (await _muteState.IsMutedAsync(personaId, conv.ChannelId, nowUtc, ct).ConfigureAwait(false))
+            if (muteResults[i])
             {
-                mutedChannels.Add(conv.ChannelId);
+                mutedChannels.Add(conversations[i].ChannelId);
             }
         }
 
-        return (conversations, profiles, avatarByPeer, mutedChannels);
+        // The pin list is one JSON app-setting — a single read covers the whole projection.
+        var pinnedChannels = new HashSet<ChannelId>(
+            await _pinState.GetPinnedChannelsAsync(personaId, ct).ConfigureAwait(false));
+
+        return (conversations, profiles, avatarByPeer, mutedChannels, pinnedChannels);
+    }
+
+    /// <summary>Canonical ordering: pinned first, then most recent activity ([UISS-011]).</summary>
+    private static void SortModels(List<ConversationSummaryModel> models) =>
+        models.Sort(static (a, b) =>
+        {
+            var pin = b.IsPinned.CompareTo(a.IsPinned);
+            return pin != 0 ? pin : b.LastActivityUtc.CompareTo(a.LastActivityUtc);
+        });
+
+    private static void SortInPlace(ObservableList<ConversationSummaryModel> list)
+    {
+        var sorted = list.ToList();
+        SortModels(sorted);
+        ObservableListDiff.SyncInPlace(list, sorted, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
     }
 
     private void TriggerReload(PublicIdentityId personaId)
@@ -647,71 +702,6 @@ public sealed class ConversationStateService : IConversationStateService
         oldCts.Dispose();
     }
 
-    public void StagePendingOutbound(OutboundPendingConnectionModel model)
-    {
-        ArgumentNullException.ThrowIfNull(model);
-        if (_disposed) return;
-
-        OnUiThread.Post(() =>
-        {
-            lock (_lock)
-            {
-                var existing = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == model.PeerId);
-                if (existing != null)
-                {
-                    _logger.LogInformation("Peer {PeerId} is already in conversation directory; updating status to Pending", model.PeerId);
-                    existing.IsPendingOutbound = true;
-                    existing.DeliveryStatus = ConversationDeliveryStatus.Pending;
-                    existing.LastMessageSnippet = "Waiting for peer to accept connection request.";
-                }
-                else
-                {
-                    _logger.LogInformation("Staging offline peer {PeerId} ({DisplayName}) as pending outbound conversation", model.PeerId, model.DisplayName);
-                    var summary = new ConversationSummaryModel(
-                        conversationId: null,
-                        peerOrGroupId: model.PeerId,
-                        displayName: model.DisplayName,
-                        kind: ConversationChannelKind.Direct,
-                        routeType: ConversationRouteType.Relayed,
-                        relayId: model.RelayIdentityId,
-                        lastMessageSnippet: "Waiting for peer to accept connection request.",
-                        lastActivityUtc: model.InitiatedAtUtc,
-                        unreadCount: 0,
-                        isPendingOutbound: true,
-                        deliveryStatus: ConversationDeliveryStatus.Pending);
-
-                    _conversationsList.Add(summary);
-                }
-            }
-        });
-    }
-
-    public void CancelOutboundRequest(PublicIdentityId peerId)
-    {
-        if (_disposed) return;
-
-        OnUiThread.Post(() =>
-        {
-            lock (_lock)
-            {
-                var existing = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == peerId && c.IsPendingOutbound);
-                if (existing != null)
-                {
-                    _logger.LogInformation("Removing pending outbound conversation for peer {PeerId} on cancellation", peerId);
-                    _conversationsList.Remove(existing);
-                }
-            }
-        });
-    }
-
-    public bool IsPending(PublicIdentityId peerId)
-    {
-        lock (_lock)
-        {
-            return _conversationsList.Any(c => c.PeerOrGroupId == peerId && c.IsPendingOutbound);
-        }
-    }
-
     public void RegisterDirectConversation(PublicIdentityId peerId, string displayName, ChannelId? channelId = null)
     {
         if (_disposed || !peerId.IsValid) return;
@@ -734,7 +724,6 @@ public sealed class ConversationStateService : IConversationStateService
                         peerId,
                         displayName,
                         ConversationChannelKind.Direct,
-                        ConversationRouteType.Relayed,
                         relayId: null,
                         lastMessageSnippet: "Direct peer connection active.",
                         lastActivityUtc: _timeProvider.GetUtcNow(),
@@ -770,7 +759,6 @@ public sealed class ConversationStateService : IConversationStateService
                         peerOrGroupId: relayId,
                         displayName: displayName,
                         kind: isGroup ? ConversationChannelKind.Group : ConversationChannelKind.Direct,
-                        routeType: ConversationRouteType.Relayed,
                         relayId: relayId,
                         lastMessageSnippet: isGroup ? "Group created." : "Relayed connection active.",
                         lastActivityUtc: _timeProvider.GetUtcNow(),

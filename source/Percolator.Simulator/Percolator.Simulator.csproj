@@ -7,10 +7,13 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationIcon>..\..\Assets\Icons\percolator.simple.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+    <!-- Brand asset linked from the canonical Assets/Icons source (UI-8). -->
+    <AvaloniaResource Include="..\..\Assets\Icons\percolator.simple.ico" Link="Assets\percolator.ico" />
     <None Update="Scenarios\**">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

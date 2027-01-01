@@ -21,6 +21,7 @@ using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.ViewModels;
+using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
@@ -260,6 +261,21 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
             }
 
             var channelId = result.Value;
+
+            // Desktop policy: new groups default to the 4-week maximum disappearing timer.
+            // Committed as a ledger mutation (visible to members); a failure leaves the
+            // group timerless rather than blocking creation.
+            var timerResult = await OffUiThread.RunAsync(
+                    t => _groupLifecycleService.SetGroupDisappearingTimerAsync(
+                        channelId, _activePersonaId, DisappearingMessageTimerRules.MaxTimerSeconds, t).AsTask(),
+                    ct)
+                .ConfigureAwait(true);
+            if (timerResult.IsFailure)
+            {
+                _logger.LogWarning("Failed to apply default disappearing timer on group {ChannelId}: {Error}",
+                    channelId, timerResult.Error.Description);
+            }
+
             _conversationStateService.RegisterRelayedConversation(
                 channelId,
                 groupName,

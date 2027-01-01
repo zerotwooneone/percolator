@@ -20,6 +20,7 @@ using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 
 public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
@@ -34,6 +35,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
     private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IEventPublisher _eventPublisher;
     private readonly ILogger<OutboundConnectionWorkflow> _logger;
 
     public OutboundConnectionWorkflow(
@@ -47,6 +49,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         IHandshakeInitiator handshakeInitiator,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
+        IEventPublisher eventPublisher,
         ILogger<OutboundConnectionWorkflow> logger)
     {
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
@@ -59,6 +62,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -139,18 +143,12 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _logger.LogInformation("FetchAuthenticatedAsync timed out after {Timeout}. Staging as PendingOffline.", probeTimeout);
-            return DomainResult<OutboundConnectionResult>.Success(new OutboundConnectionResult(
-                OutboundConnectionStatus.PendingOffline,
-                invitation.InviterIdentityId,
-                payload));
+            return await PersistPendingOfflineAsync(ownerId, invitation, payload, existingContact, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "FetchAuthenticatedAsync failed with network exception. Staging as PendingOffline.");
-            return DomainResult<OutboundConnectionResult>.Success(new OutboundConnectionResult(
-                OutboundConnectionStatus.PendingOffline,
-                invitation.InviterIdentityId,
-                payload));
+            return await PersistPendingOfflineAsync(ownerId, invitation, payload, existingContact, ct).ConfigureAwait(false);
         }
 
         if (bundleResult.IsFailure)
@@ -158,10 +156,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             if (IsTransientNetworkError(bundleResult.Error))
             {
                 _logger.LogInformation("FetchAuthenticatedAsync returned transient error {Error}. Staging as PendingOffline.", bundleResult.Error.Code);
-                return DomainResult<OutboundConnectionResult>.Success(new OutboundConnectionResult(
-                    OutboundConnectionStatus.PendingOffline,
-                    invitation.InviterIdentityId,
-                    payload));
+                return await PersistPendingOfflineAsync(ownerId, invitation, payload, existingContact, ct).ConfigureAwait(false);
             }
 
             return DomainResult<OutboundConnectionResult>.Failure(bundleResult.Error);
@@ -182,44 +177,15 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         // HandshakeInitiator uses the authenticated SendInitialHandshake path (mirroring Signal's
         // authenticated PUT /v1/messages fallback when no Unidentified Access Key is known).
 
-        // 7. Create or preserve PeerContact (ContactState.PendingOutbound if new)
-        if (existingContact == null)
+        // 7-8. Persist the outbound intent (PeerContact + PendingAcceptance DirectChannel)
+        // only now that the fetched bundle verified against the pinned invitation.
+        var persistResult = await PersistOutboundIntentAsync(ownerId, invitation, existingContact, ct).ConfigureAwait(false);
+        if (persistResult.IsFailure)
         {
-            var createContactResult = PeerContact.CreateOutboundRequest(
-                ownerId,
-                invitation.InviterIdentityId,
-                invitation.InviterIdentityKey,
-                _timeProvider);
-
-            if (createContactResult.IsFailure)
-            {
-                return DomainResult<OutboundConnectionResult>.Failure(createContactResult.Error);
-            }
-
-            await _contactRepo.SaveAsync(createContactResult.Value, ct).ConfigureAwait(false);
+            return DomainResult<OutboundConnectionResult>.Failure(persistResult.Error);
         }
 
-        // 8. Ensure Exchange-scoped DirectChannel exists
-        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayIdentityId);
-        var existingChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
-        if (existingChannel == null)
-        {
-            var channelResult = DirectChannel.Create(
-                channelId,
-                ownerId,
-                invitation.InviterIdentityId,
-                _timeProvider,
-                DirectChannelStatus.PendingAcceptance,
-                invitation.RelayEndpoint,
-                invitation.RelayIdentityId);
-
-            if (channelResult.IsFailure)
-            {
-                return DomainResult<OutboundConnectionResult>.Failure(channelResult.Error);
-            }
-
-            await _channelRepo.SaveDirectAsync(channelResult.Value, ct).ConfigureAwait(false);
-        }
+        var channelId = persistResult.Value!.Id;
 
         // 9. Build initial reply capability payload via IInitialHandshakePayloadProvider
         var initialPayloadTuple = await _initialPayloadProvider.CreateInitialPayloadAsync(ownerId, channelId, ct).ConfigureAwait(false);
@@ -249,6 +215,110 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             invitation.InviterIdentityId,
             payload,
             RemoteDeviceId: fetchedBundle.DeviceId));
+    }
+
+    private async Task<DomainResult<OutboundConnectionResult>> PersistPendingOfflineAsync(
+        PublicIdentityId ownerId,
+        PeerInvitation invitation,
+        PeerInvitationPayload payload,
+        PeerContact? existingContact,
+        CancellationToken ct)
+    {
+        var persistResult = await PersistOutboundIntentAsync(ownerId, invitation, existingContact, ct).ConfigureAwait(false);
+        if (persistResult.IsFailure)
+        {
+            return DomainResult<OutboundConnectionResult>.Failure(persistResult.Error);
+        }
+
+        return DomainResult<OutboundConnectionResult>.Success(new OutboundConnectionResult(
+            OutboundConnectionStatus.PendingOffline,
+            invitation.InviterIdentityId,
+            payload));
+    }
+
+    /// <summary>
+    /// Persists the outbound intent — a <see cref="PeerContact"/> outbound request (when new)
+    /// and a PendingAcceptance <see cref="DirectChannel"/> — then dispatches the channel's
+    /// domain events so the conversation row materializes without a volatile staging row.
+    /// Safe to call before the peer is reachable (PendingOffline): only invitation-pinned
+    /// data is persisted, never fetched bundle material.
+    /// </summary>
+    private async Task<DomainResult<DirectChannel>> PersistOutboundIntentAsync(
+        PublicIdentityId ownerId,
+        PeerInvitation invitation,
+        PeerContact? existingContact,
+        CancellationToken ct)
+    {
+        if (existingContact == null)
+        {
+            var createContactResult = PeerContact.CreateOutboundRequest(
+                ownerId,
+                invitation.InviterIdentityId,
+                invitation.InviterIdentityKey,
+                _timeProvider);
+
+            if (createContactResult.IsFailure)
+            {
+                return DomainResult<DirectChannel>.Failure(createContactResult.Error);
+            }
+
+            await _contactRepo.SaveAsync(createContactResult.Value, ct).ConfigureAwait(false);
+        }
+
+        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayIdentityId);
+        var channel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel != null)
+        {
+            return DomainResult<DirectChannel>.Success(channel);
+        }
+
+        var channelResult = DirectChannel.Create(
+            channelId,
+            ownerId,
+            invitation.InviterIdentityId,
+            _timeProvider,
+            DirectChannelStatus.PendingAcceptance,
+            invitation.RelayEndpoint,
+            invitation.RelayIdentityId);
+
+        if (channelResult.IsFailure)
+        {
+            return DomainResult<DirectChannel>.Failure(channelResult.Error);
+        }
+
+        channel = channelResult.Value!;
+
+        // New channels default to the 4-week maximum disappearing timer. Local-only
+        // mutation — no ExpirationTimerUpdateDto is sent until the channel activates.
+        var timerResult = channel.SetDisappearingMessageTimer(DisappearingMessageTimerRules.MaxTimerSeconds);
+        if (timerResult.IsFailure)
+        {
+            return DomainResult<DirectChannel>.Failure(timerResult.Error);
+        }
+
+        await _channelRepo.SaveDirectAsync(channel, ct).ConfigureAwait(false);
+
+        try
+        {
+            foreach (var domainEvt in channel.DomainEvents)
+            {
+                var appEvt = domainEvt.ToApplicationEvent();
+                if (appEvt != null)
+                {
+                    await _eventPublisher.PublishAsync(appEvt, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    _logger.LogWarning("Unmapped domain event {EventType} skipped during channel event dispatch", domainEvt.GetType().Name);
+                }
+            }
+        }
+        finally
+        {
+            channel.ClearDomainEvents();
+        }
+
+        return DomainResult<DirectChannel>.Success(channel);
     }
 
     private static bool IsTransientNetworkError(DomainError error)

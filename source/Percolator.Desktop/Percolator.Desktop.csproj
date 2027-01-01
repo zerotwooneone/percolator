@@ -9,11 +9,15 @@
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+        <ApplicationIcon>..\..\Assets\Icons\percolator.full.ico</ApplicationIcon>
     </PropertyGroup>
 
     <ItemGroup>
         <Folder Include="Models\" />
         <AvaloniaResource Include="Assets\**" />
+        <!-- Brand assets linked from the canonical Assets/Icons sources (UI-8). -->
+        <AvaloniaResource Include="..\..\Assets\Icons\percolator.full.ico" Link="Assets\percolator.ico" />
+        <AvaloniaResource Include="..\..\Assets\Icons\percolator.full.png" Link="Assets\percolator.png" />
         <!-- emoji-catalog.json is an EmbeddedResource (not AvaloniaResource) so the
              catalog loads via Assembly.GetManifestResourceStream — resolvable in
              plain NUnit tests without an Avalonia asset runtime. -->

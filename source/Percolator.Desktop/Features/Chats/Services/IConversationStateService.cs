@@ -7,14 +7,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using ObservableCollections;
 using Percolator.Desktop.Features.Chats.Models;
-using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 using R3;
 
 /// <summary>
 /// Free-threaded presentation state service managing the active persona's conversation directory,
-/// direct peer-to-peer chats, relayed conversations, and staged outbound pending connections ([UISS-001], [UISS-005]).
+/// direct peer-to-peer chats, and relayed conversations ([UISS-001], [UISS-005]).
 /// </summary>
 public interface IConversationStateService : IDisposable
 {
@@ -28,21 +27,6 @@ public interface IConversationStateService : IDisposable
     /// Loads conversation snapshots from SQLite CQRS query services for the specified persona.
     /// </summary>
     Task LoadConversationsForPersonaAsync(PublicIdentityId personaId, CancellationToken ct = default);
-
-    /// <summary>
-    /// Stages an offline peer into the conversation directory with a Pending status and enqueues background retry.
-    /// </summary>
-    void StagePendingOutbound(OutboundPendingConnectionModel model);
-
-    /// <summary>
-    /// Cancels an active outbound connection request, removing the pending item and aborting background retries.
-    /// </summary>
-    void CancelOutboundRequest(PublicIdentityId peerId);
-
-    /// <summary>
-    /// Checks whether the specified peer has a staged pending outbound connection.
-    /// </summary>
-    bool IsPending(PublicIdentityId peerId);
 
     /// <summary>
     /// Registers or updates an established direct conversation with a peer.

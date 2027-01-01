@@ -100,6 +100,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Inspector drawer surface (DESK-12): mute presets persist via the vault
         // settings store; the action facade resolves scoped workflows per call.
         services.AddSingleton<IConversationMuteStateService, ConversationMuteStateService>();
+        services.AddSingleton<IConversationPinStateService, ConversationPinStateService>();
         services.AddSingleton<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService,
             Percolator.Desktop.Features.Inspector.Services.DesktopInspectorActionService>();
         services.AddTransient<Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel>();
