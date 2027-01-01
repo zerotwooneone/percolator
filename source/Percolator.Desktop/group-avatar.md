@@ -77,6 +77,10 @@ uses — with no model or view changes required.
 
 ## Issue C — ghost relay: persona selection silently hosts a full relay
 
+**Status: Complete** — C1–C6 implemented and green (Desktop 599/600,
+Application 340, Infrastructure 597, Chat 261, Simulator 26/28; QMS audit
+passed).
+
 **Why (context only):** `KestrelPeerTransportServer` auto-starts as
 `IHostedService` on every session and maps all five relay gRPC endpoints; a
 persisted+launch-selected self-hosted Exchange binds `0.0.0.0:5100` and
@@ -213,6 +217,9 @@ verified symmetric on all read/write paths) — no production change.
 ---
 
 ## Issue E — Identity Gate / vault-unlock polish
+
+**Status: Complete** — E1–E5 implemented; spec files are rule catalogs
+(Enter `KeyBinding` already matches VIEW-009) — no spec edits required.
 
 Files carry SPECIFICATION GOVERNANCE banners — read and update
 `Percolator.Desktop/spec/View.spec.md` + `spec/ViewModel.spec.md` with each

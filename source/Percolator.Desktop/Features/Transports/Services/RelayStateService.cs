@@ -22,6 +22,7 @@ using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Application.Delivery.Events;
+using Percolator.Application.Connections.Events;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk.Events;
@@ -128,6 +129,27 @@ public sealed class RelayStateService : IRelayStateService
                 }
 
                 UpdateRelayStatus(evt.RelayIdentityId, MapStatus(evt.Status), evt.LatencyMs);
+            })
+            .AddTo(ref _bag);
+
+        // A deleted/unlinked exchange must drop off the rail immediately — the persisted
+        // layout would otherwise keep rendering its tile until the next persona switch.
+        eventSubscriber.ObserveEvent<PersonaRelayUnlinkedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                PublicIdentityId? active;
+                lock (_lock)
+                {
+                    active = _activePersonaId;
+                }
+
+                if (active is null || evt.OwnerIdentityId != active)
+                {
+                    return;
+                }
+
+                _ = LoadRelaysForPersonaAsync(evt.OwnerIdentityId);
             })
             .AddTo(ref _bag);
     }

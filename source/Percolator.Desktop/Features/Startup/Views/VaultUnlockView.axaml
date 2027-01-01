@@ -12,8 +12,8 @@
         <KeyBinding Gesture="Shift+Enter" Command="{Binding ForceGateUnlockCommand}" />
     </UserControl.KeyBindings>
 
-    <Grid RowDefinitions="*,Auto" Margin="32,28">
-        <StackPanel Grid.Row="0" Spacing="8">
+    <Grid RowDefinitions="*" Margin="32,28">
+        <StackPanel Grid.Row="0" Spacing="8" VerticalAlignment="Center">
             <TextBlock Text="Percolator"
                        Theme="{StaticResource TitleTextBlockStyle}" />
             <TextBlock Text="Unlock Vault"
@@ -24,6 +24,7 @@
                     Margin="0,24,0,0"
                     RenderTransform="translate(0,0)">
                 <TextBox x:Name="PasswordInput"
+                         Classes="revealPasswordButton"
                          Watermark="Master password"
                          PasswordChar="•"
                          Text="{Binding Password, Mode=TwoWay}">
@@ -39,20 +40,18 @@
                        Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                        TextWrapping="Wrap"
                        IsVisible="{Binding !!ErrorMessage}" />
-        </StackPanel>
 
-        <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
-            <Button Grid.Column="0"
-                    Content="Unlock"
+            <Button Content="Unlock"
+                    Classes="accent"
                     Command="{Binding UnlockCommand}"
                     IsEnabled="{Binding !IsBusy}"
                     HorizontalAlignment="Stretch" />
             <!-- Inline spinner during Argon2id key derivation -->
-            <ui:FAProgressRing Grid.Column="1"
-                             Margin="8,0,0,0"
-                             Width="28" Height="28"
-                             IsIndeterminate="{Binding IsBusy}"
-                             IsVisible="{Binding IsBusy}" />
-        </Grid>
+            <ui:FAProgressRing Margin="0,8,0,0"
+                               Width="28" Height="28"
+                               HorizontalAlignment="Center"
+                               IsIndeterminate="{Binding IsBusy}"
+                               IsVisible="{Binding IsBusy}" />
+        </StackPanel>
     </Grid>
 </UserControl>

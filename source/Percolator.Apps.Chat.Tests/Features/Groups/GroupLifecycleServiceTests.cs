@@ -1575,9 +1575,33 @@ public sealed class GroupLifecycleServiceTests
     }
 
     [Test]
-    public async Task MemberJoin_WhenRelayLedgerLacksAvatar_WipesLocalAvatar()
+    public async Task MemberJoin_PersistsAvatar_WhenLedgerRetainsAvatar()
     {
         ConfigureAvatarUpload();
+        var channelId = await CreateAvatarGroupWithInviteAsync();
+
+        await AcceptAndReconcileAsync(channelId, commitAvatarClear: false);
+
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.Custom>(
+                "a healthy relay ledger retains the encrypted avatar across member-join reconcile");
+    }
+
+    [Test]
+    public async Task SetAvatar_Null_Clear_PropagatesToReconcilingMember()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateAvatarGroupWithInviteAsync();
+
+        await AcceptAndReconcileAsync(channelId, commitAvatarClear: true);
+
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.None>(
+                "an explicit relay-side avatar clear must propagate to reconciling members");
+    }
+
+    private async Task<ChannelId> CreateAvatarGroupWithInviteAsync()
+    {
         var createResult = await _sut.CreateGroupAsync(new CreateGroupCommand(
             _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
             Avatar: new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png")));
@@ -1586,10 +1610,11 @@ public sealed class GroupLifecycleServiceTests
 
         (await _sut.InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, _creatorId, _inviteeId)))
             .IsSuccess.Should().BeTrue();
+        return channelId;
+    }
 
-        // Simulate a ledger row that lacks encrypted_avatar — e.g. a group created
-        // before the avatar feature, or a cleared field. Strip it relay-side only:
-        // the local ChatChannels columns stay populated, matching the reported state.
+    private async Task AcceptAndReconcileAsync(ChannelId channelId, bool commitAvatarClear)
+    {
         var material = _zkCrypto.GenerateGroupMaterial();
         var presentationBytes = new byte[96];
         presentationBytes[0] = 0x01;
@@ -1597,12 +1622,15 @@ public sealed class GroupLifecycleServiceTests
         material.MasterKey.Span.Slice(0, 16).CopyTo(presentationBytes.AsSpan(17, 16));
         var adminPresentation = ZkPresentationBytes.FromSpan(presentationBytes);
 
-        var snapshot = (await _relayClient.FetchGroupStateAsync(
-            channelId, _relayEndpoint, adminPresentation, CancellationToken.None)).Value!;
-        (await _relayClient.ApplyGroupChangeAsync(new Percolator.Application.Ports.ApplyGroupChangeRelayRequest(
-            channelId, _relayEndpoint, snapshot.Revision, adminPresentation,
-            new RelayMutationDelta.SetAvatar(null)), CancellationToken.None))
-            .IsSuccess.Should().BeTrue("the ledger strip must commit");
+        if (commitAvatarClear)
+        {
+            var snapshot = (await _relayClient.FetchGroupStateAsync(
+                channelId, _relayEndpoint, adminPresentation, CancellationToken.None)).Value!;
+            (await _relayClient.ApplyGroupChangeAsync(new Percolator.Application.Ports.ApplyGroupChangeRelayRequest(
+                channelId, _relayEndpoint, snapshot.Revision, adminPresentation,
+                new RelayMutationDelta.SetAvatar(null)), CancellationToken.None))
+                .IsSuccess.Should().BeTrue("the ledger clear must commit");
+        }
 
         // Invitee accepts — PromotePending advances the relay epoch past local.
         var invitationId = InvitationId.New();
@@ -1617,15 +1645,11 @@ public sealed class GroupLifecycleServiceTests
         (await _sut.AcceptGroupInvitationAsync(new AcceptGroupInvitationCommand(invitationId, _inviteeId)))
             .IsSuccess.Should().BeTrue();
 
-        // The inviter applies the fanned-out change — the reconcile hydrates a
-        // snapshot whose EncryptedAvatar is null and rebases the local group.
+        // The inviter applies the fanned-out change — the reconcile hydrates the
+        // ledger snapshot and rebases the local group.
         var applyResult = await _sut.ApplyInboundGroupChangeAsync(new ApplyInboundGroupChangeCommand(
             channelId, _creatorId, SignedGroupChangeBytes.FromSpan(new byte[] { 0x01 })), CancellationToken.None);
         applyResult.IsSuccess.Should().BeTrue(applyResult.Error.Description);
-
-        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
-            .Should().BeOfType<GroupAvatarState.Custom>(
-                "a reconcile must not wipe a locally held avatar the relay no longer reports");
     }
 
     private sealed class NoOpPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore

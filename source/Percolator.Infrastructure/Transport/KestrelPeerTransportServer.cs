@@ -13,14 +13,13 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Transport.Endpoints;
 
-public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedService
+public sealed class KestrelPeerTransportServer : IPeerTransportServer
 {
     private readonly ITransportCertificateProvider _certificateProvider;
     private readonly IServiceProvider _serviceProvider;
@@ -195,16 +194,6 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
         {
             await appToStop.DisposeAsync().ConfigureAwait(false);
         }
-    }
-
-    Task IHostedService.StartAsync(CancellationToken cancellationToken)
-    {
-        return StartAsync(_options.BindAddress, ct: cancellationToken);
-    }
-
-    Task IHostedService.StopAsync(CancellationToken cancellationToken)
-    {
-        return StopAsync(ct: cancellationToken);
     }
 
     public async ValueTask DisposeAsync()

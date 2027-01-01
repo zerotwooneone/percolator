@@ -630,6 +630,10 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         PublicIdentityId ownerIdentityId,
         CancellationToken ct = default)
         => throw new NotSupportedException();
+
+    public Task<DomainResult> UpdateLocalRelayHostEndpointAsync(
+        PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CancellationToken ct = default)
+        => throw new NotSupportedException();
 }
 
 public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsRepository

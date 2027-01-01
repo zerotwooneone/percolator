@@ -105,6 +105,9 @@ internal sealed class RecordingRelayDirectory : IRelayDirectory
         => Task.FromResult(DomainResult.Success());
     public Task<DomainResult> ProvisionLinkedMailboxesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default)
         => Task.FromResult(DomainResult.Success());
+
+    public Task<DomainResult> UpdateLocalRelayHostEndpointAsync(PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CancellationToken ct = default)
+        => Task.FromResult(DomainResult.Success());
 }
 
 internal sealed class RecordingRelayAccountManagementClient : IRelayAccountManagementClient

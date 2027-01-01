@@ -188,6 +188,16 @@ public partial class IdentityGateViewModel : ViewModelBase
                 await ProbeExchangeAsync(tile, ct).ConfigureAwait(true);
             }
 
+            var lastActive = await _settings
+                .GetAppSettingAsync(VaultSettingKeys.LastActiveIdentityId, ct)
+                .ConfigureAwait(true);
+            var preselect = _personaList.Count == 1
+                ? _personaList[0]
+                : _personaList.FirstOrDefault(p => p.IdentityId.Value.ToString("N") == lastActive);
+            if (preselect is not null)
+            {
+                preselect.IsSelected = true;
+            }
 
             RefreshDerivedState();
             SetAutoStartCheckedSilently(SingleSelected?.AutoStart ?? false);
@@ -219,6 +229,13 @@ public partial class IdentityGateViewModel : ViewModelBase
             foreach (var persona in _personaList.Where(p => p.IsSelected).ToList())
             {
                 descriptors.Add(new PersonaLaunchDescriptor(persona.IdentityId, persona.DisplayName));
+            }
+
+            if (descriptors.Count == 1)
+            {
+                await _settings
+                    .SetAppSettingAsync(VaultSettingKeys.LastActiveIdentityId, descriptors[0].IdentityId.Value.ToString("N"), ct)
+                    .ConfigureAwait(true);
             }
 
             foreach (var exchange in _exchangeList

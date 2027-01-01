@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
@@ -124,21 +123,20 @@ public sealed class KestrelPeerTransportServerTests
     }
 
     [Test]
-    public async Task IHostedServiceStartAsync_BindsUsingConfiguredOptionsAddress()
+    public async Task StartAsync_BindsUsingConfiguredOptionsAddress()
     {
         var sp = BuildTestServiceProvider();
         var cert = sp.GetRequiredService<ITransportCertificateProvider>();
         var options = new PeerTransportServerOptions { BindAddress = IPAddress.Any };
         var server = new KestrelPeerTransportServer(cert, sp, options);
-        IHostedService hostedService = server;
 
-        await hostedService.StartAsync(CancellationToken.None);
+        await server.StartAsync(options.BindAddress, ct: CancellationToken.None);
 
         server.IsRunning.Should().BeTrue();
         server.BoundPort.Should().NotBeNull();
         server.BoundAddress.Should().Be(IPAddress.Any);
 
-        await hostedService.StopAsync(CancellationToken.None);
+        await server.StopAsync(CancellationToken.None);
         server.IsRunning.Should().BeFalse();
         server.BoundPort.Should().BeNull();
         server.BoundAddress.Should().BeNull();

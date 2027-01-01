@@ -620,4 +620,35 @@ public sealed class RelayDirectoryServiceTests
         (await _relayRepository.GetByIdAsync(canonicalId))!.RelaySigningPublicKey.Span.ToArray()
             .Should().Equal(tamperedStoredKey.Span.ToArray(), "the pinned key must never be silently replaced");
     }
+
+    [Test]
+    public async Task UpdateLocalRelayHostEndpointAsync_PersistsBoundPort()
+    {
+        var created = await _service.CreateLocalRelayHostAsync(
+            "Local Exchange", NewEndpoint(5100), Array.Empty<PublicIdentityId>());
+        var relayId = created.Value!.RelayIdentityId;
+
+        var result = await _service.UpdateLocalRelayHostEndpointAsync(relayId, NewEndpoint(5101));
+
+        result.IsSuccess.Should().BeTrue(result.Error!.Description);
+        (await _relayRepository.GetByIdAsync(relayId))!.Endpoint.Value
+            .Should().Be("percolator://127.0.0.1:5101",
+                "the lease can land off the preferred port; personas dial the stored endpoint");
+    }
+
+    [Test]
+    public async Task UpdateLocalRelayHostEndpointAsync_RemoteRelay_FailsNotSelfHosted()
+    {
+        var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
+
+        var result = await _service.UpdateLocalRelayHostEndpointAsync(relayId, NewEndpoint(5161));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("RELAY_NOT_SELF_HOSTED",
+            "a remote registration's endpoint is verified input, not something a local lease may rewrite");
+        (await _relayRepository.GetByIdAsync(relayId))!.Endpoint.Value
+            .Should().Be("percolator://127.0.0.1:5160");
+    }
 }

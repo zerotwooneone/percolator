@@ -1,4 +1,5 @@
 using Percolator.Application.Delivery.Events;
+using Percolator.Application.Ports;
 
 namespace Percolator.Infrastructure.Tests.Maintenance;
 
@@ -134,6 +135,51 @@ public sealed class RelayQueuedEnvelopePrunerTests
 
         purgedCount.Should().Be(0);
         publisher.PublishedEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_WithoutSelfHostedRelayIdentity_LeavesRelayTablesUntouched()
+    {
+        using var testDb = new SqliteTestDb();
+        var store = new SqliteRelayMailboxCapabilityStore(
+            testDb.ContextFactory,
+            new SystemDateTimeProvider(),
+            new InMemoryMailboxNotificationBroker(
+                NullLogger<InMemoryMailboxNotificationBroker>.Instance),
+            NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
+
+        var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var publisher = new FakeEventPublisher();
+        var pruner = new RelayQueuedEnvelopePruner(store, publisher, new TestTimeProvider(t0),
+            NullLogger<RelayQueuedEnvelopePruner>.Instance,
+            selfHostedRelay: new SelfHostedRelayIdentityContext());
+
+        var account = new RelayDeviceAccountId(PublicIdentityId.New(), DeviceId.Primary);
+        var delivery = DeliveryToken.FromSpan(RandomBytes(16));
+        await store.RegisterVerifiedAsync(account, delivery, DrainToken.GenerateRandom());
+        var routing = await testDb.DbContext.RelayMailboxCapabilities
+            .Select(c => c.RoutingToken)
+            .SingleAsync();
+
+        testDb.DbContext.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
+        {
+            QueueId = "expired-0",
+            RoutingToken = routing,
+            OwnerIdentityId = account.OwnerIdentityId.Value,
+            DeviceId = account.DeviceId.Value,
+            Ordinal = 0,
+            EnvelopePayload = new byte[16],
+            EnqueuedAtUtc = t0.AddHours(-3),
+            ExpiresAtUtc = t0.AddHours(-2)
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        int purgedCount = await pruner.SweepAsync();
+
+        purgedCount.Should().Be(0,
+            "a persona session with no self-hosted exchange must not prune relay tables");
+        publisher.PublishedEvents.Should().BeEmpty();
+        (await testDb.DbContext.RelayQueuedEnvelopes.CountAsync()).Should().Be(1);
     }
 
     private static byte[] RandomBytes(int length)

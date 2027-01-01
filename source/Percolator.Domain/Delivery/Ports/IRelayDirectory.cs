@@ -35,6 +35,15 @@ public interface IRelayDirectory
         IdentityKey relaySigningPublicKey,
         CertificatePin? pinnedCertificate = null,
         CancellationToken ct = default);
+    /// <summary>
+    /// Converges a local relay host's stored endpoint onto the port the session
+    /// transport actually bound — leases can land on a different port than the
+    /// persisted preference, and linked personas dial the stored endpoint.
+    /// </summary>
+    Task<DomainResult> UpdateLocalRelayHostEndpointAsync(
+        PublicIdentityId relayIdentityId,
+        RelayEndpoint endpoint,
+        CancellationToken ct = default);
     Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,

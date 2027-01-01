@@ -95,7 +95,7 @@ public sealed class ExchangeLaunchPlannerTests
         var relayId = Guid.NewGuid();
         var entry = new ExchangeDirectoryEntry(
             relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102,
-            IsSelfHosted: true, Array.Empty<Guid>());
+            LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         var lease = new Mock<IPortLease>();
         lease.SetupGet(l => l.Port).Returns(5102);
 
@@ -143,9 +143,9 @@ public sealed class ExchangeLaunchPlannerTests
         var entries = new[]
         {
             new ExchangeDirectoryEntry(firstId, "Relay One", "percolator://127.0.0.1:5102", 5102,
-                IsSelfHosted: true, Array.Empty<Guid>()),
+                LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>()),
             new ExchangeDirectoryEntry(secondId, "Relay Two", "percolator://127.0.0.1:5104", 5104,
-                IsSelfHosted: true, Array.Empty<Guid>())
+                LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>())
         };
         var firstLease = new Mock<IPortLease>();
         firstLease.SetupGet(l => l.Port).Returns(5102);
@@ -193,7 +193,7 @@ public sealed class ExchangeLaunchPlannerTests
         var relayId = Guid.NewGuid();
         var entry = new ExchangeDirectoryEntry(
             relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102,
-            IsSelfHosted: true, Array.Empty<Guid>());
+            LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         var lease = new Mock<IPortLease>();
         lease.SetupGet(l => l.Port).Returns(5102);
 

@@ -137,10 +137,40 @@ public sealed class IdentityGateViewModelTests
     }
 
     [Test]
+    public async Task LoadAsync_SinglePersona_IsPreselectedForLaunch()
+    {
+        ArrangeDirectory(Entry("Alice"));
+
+        await _vm.LoadAsync(_session);
+
+        Personas[0].IsSelected.Should().BeTrue(
+            "a one-persona vault should land ready to launch, not waiting for a click");
+        _vm.LaunchPersonasCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task LoadAsync_RememberedLastActivePersona_IsPreselected()
+    {
+        var alice = Entry("Alice");
+        var bob = Entry("Bob");
+        ArrangeDirectory(alice, bob);
+        _settings
+            .Setup(s => s.GetAppSettingAsync(
+                VaultSettingKeys.LastActiveIdentityId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bob.IdentityId.Value.ToString("N"));
+
+        await _vm.LoadAsync(_session);
+
+        Personas[0].IsSelected.Should().BeFalse();
+        Personas[1].IsSelected.Should().BeTrue(
+            "the last launched persona is pre-checked on the next gate visit");
+    }
+
+    [Test]
     public async Task LaunchPersonas_TransitionsDescriptors_ProvisionsMailboxes_AndCompletesOnboarding()
     {
         var entry = Entry("Alice");
-        ArrangeDirectory(entry);
+        ArrangeDirectory(entry, Entry("Bob"));
         await _vm.LoadAsync(_session);
 
         var card = Personas[0];
@@ -154,7 +184,7 @@ public sealed class IdentityGateViewModelTests
             .Returns(Task.CompletedTask);
 
         _vm.LaunchPersonasCommand.CanExecute(null).Should().BeFalse(
-            "launch must stay disabled until a persona is checked");
+            "with several personas and no remembered choice, launch stays disabled until one is checked");
         card.IsSelected = true;
 
         await _vm.LaunchPersonasCommand.ExecuteAsync(null);
@@ -175,6 +205,13 @@ public sealed class IdentityGateViewModelTests
             s => s.SetAppSettingAsync(
                 VaultSettingKeys.OnboardingCompleted, VaultSettingKeys.FlagSetValue, It.IsAny<CancellationToken>()),
             Times.Once);
+        _settings.Verify(
+            s => s.SetAppSettingAsync(
+                VaultSettingKeys.LastActiveIdentityId,
+                entry.IdentityId.Value.ToString("N"),
+                It.IsAny<CancellationToken>()),
+            Times.Once,
+            "a single-persona launch remembers the choice for next visit's pre-select");
         _ports.Verify(p => p.AcquireAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never,
             "personas lease no sockets — only selected self-hosted exchanges do");
     }
@@ -186,7 +223,7 @@ public sealed class IdentityGateViewModelTests
 
         var relayId = Guid.NewGuid();
         var exchangeEntry = new ExchangeDirectoryEntry(
-            relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+            relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         _exchanges
             .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { exchangeEntry });
@@ -237,7 +274,7 @@ public sealed class IdentityGateViewModelTests
         ArrangeDirectory(Entry("Alice"));
 
         var exchangeEntry = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         _exchanges
             .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { exchangeEntry });
@@ -338,9 +375,9 @@ public sealed class IdentityGateViewModelTests
         ArrangeDirectory(Entry("Alice"));
 
         var first = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Relay One", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+            Guid.NewGuid(), "Relay One", "percolator://127.0.0.1:5102", 5102, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         var second = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Relay Two", "percolator://127.0.0.1:5104", 5104, IsSelfHosted: true, Array.Empty<Guid>());
+            Guid.NewGuid(), "Relay Two", "percolator://127.0.0.1:5104", 5104, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         _exchanges
             .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { first, second });
@@ -392,7 +429,7 @@ public sealed class IdentityGateViewModelTests
         ArrangeDirectory(Entry("Alice"));
 
         var exchangeEntry = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         _exchanges
             .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { exchangeEntry });
@@ -535,9 +572,9 @@ public sealed class IdentityGateViewModelTests
         ArrangeDirectory(alice);
 
         var selfHosted = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
         var remote = new ExchangeDirectoryEntry(
-            Guid.NewGuid(), "Remote Relay", "percolator://remote.example.com:5102", 5102, IsSelfHosted: false, Array.Empty<Guid>());
+            Guid.NewGuid(), "Remote Relay", "percolator://remote.example.com:5102", 5102, LastBoundPort: null, IsSelfHosted: false, Array.Empty<Guid>());
 
         _exchanges
             .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
@@ -688,5 +725,5 @@ public sealed class IdentityGateViewModelTests
 internal static class GateExchangeFixtures
 {
     public static ExchangeDirectoryEntry SelfHosted(Guid relayId, int port = 5102, string name = "Local Relay") =>
-        new(relayId, name, $"percolator://127.0.0.1:{port}", port, IsSelfHosted: true, Array.Empty<Guid>());
+        new(relayId, name, $"percolator://127.0.0.1:{port}", port, LastBoundPort: null, IsSelfHosted: true, Array.Empty<Guid>());
 }

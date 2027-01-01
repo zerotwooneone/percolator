@@ -4,6 +4,7 @@ namespace Percolator.Simulator.Features.Dialogs;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -14,7 +15,7 @@ using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.State;
 using Percolator.Simulator.Features.Topology;
 
-public sealed record RelayOption(string Label, RelayEndpoint? Endpoint);
+public sealed record RelayOption(string Label, RelayEndpoint? Endpoint, bool IsSelfHosted = false);
 
 public sealed partial class AddPersonaDialogViewModel : ViewModelBase
 {
@@ -55,11 +56,13 @@ public sealed partial class AddPersonaDialogViewModel : ViewModelBase
         AvailableRelays.Add(new RelayOption("None (Unlinked — Offline / Zero-Exchange State)", null));
         foreach (var ex in _topologyState.Exchanges)
         {
-            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint));
+            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint, IsSelfHosted: true));
         }
 
-        // Auto-select first active relay if available, else Unlinked
-        SelectedRelay = AvailableRelays.Count > 1 ? AvailableRelays[1] : AvailableRelays[0];
+        // Prefer a non-self-hosted routable relay, then any running exchange, else Unlinked.
+        SelectedRelay = AvailableRelays.FirstOrDefault(o => !o.IsSelfHosted && o.Endpoint is not null)
+                        ?? AvailableRelays.FirstOrDefault(o => o.Endpoint is not null)
+                        ?? AvailableRelays[0];
     }
 
     partial void OnDisplayNameChanged(string value)

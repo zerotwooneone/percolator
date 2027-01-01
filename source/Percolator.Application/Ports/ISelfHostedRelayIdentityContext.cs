@@ -11,6 +11,7 @@ public interface ISelfHostedRelayIdentityContext
 {
     PublicIdentityId? RelayIdentityId { get; }
     void SetRelayIdentity(PublicIdentityId relayIdentityId);
+    void ClearRelayIdentity();
 }
 
 public sealed class SelfHostedRelayIdentityContext : ISelfHostedRelayIdentityContext
@@ -20,5 +21,10 @@ public sealed class SelfHostedRelayIdentityContext : ISelfHostedRelayIdentityCon
     public void SetRelayIdentity(PublicIdentityId relayIdentityId)
     {
         RelayIdentityId = relayIdentityId;
+    }
+
+    public void ClearRelayIdentity()
+    {
+        RelayIdentityId = null;
     }
 }

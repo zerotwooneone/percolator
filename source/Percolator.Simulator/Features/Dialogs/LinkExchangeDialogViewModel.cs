@@ -4,6 +4,7 @@ namespace Percolator.Simulator.Features.Dialogs;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -60,14 +61,13 @@ public sealed partial class LinkExchangeDialogViewModel : ViewModelBase
 
         foreach (var ex in _topologyState.Exchanges)
         {
-            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint));
+            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint, IsSelfHosted: true));
         }
 
-        if (AvailableRelays.Count > 0)
-        {
-            SelectedRelay = AvailableRelays[0];
-        }
-        else
+        SelectedRelay = AvailableRelays.FirstOrDefault(o => !o.IsSelfHosted && o.Endpoint is not null)
+                        ?? AvailableRelays.FirstOrDefault(o => o.Endpoint is not null);
+
+        if (SelectedRelay is null)
         {
             IsExistingRelay = false;
             IsCustomRelay = true;

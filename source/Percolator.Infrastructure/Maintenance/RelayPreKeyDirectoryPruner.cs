@@ -1,4 +1,5 @@
 using Percolator.Application.Delivery.Events;
+using Percolator.Application.Ports;
 using Percolator.PluginSdk.Events;
 
 namespace Percolator.Infrastructure.Maintenance;
@@ -16,6 +17,7 @@ public sealed class RelayPreKeyDirectoryPruner : BackgroundService
     private readonly IRelayPreKeyRepository? _repository;
     private readonly IEventPublisher _eventPublisher;
     private readonly TimeProvider _timeProvider;
+    private readonly ISelfHostedRelayIdentityContext? _selfHostedRelay;
     private readonly TimeSpan _pruneInterval;
     private readonly TimeSpan _retentionWindow;
     private static readonly TimeSpan MinRetryDelay = TimeSpan.FromSeconds(5);
@@ -26,11 +28,13 @@ public sealed class RelayPreKeyDirectoryPruner : BackgroundService
         IEventPublisher eventPublisher,
         TimeProvider timeProvider,
         TimeSpan? pruneInterval = null,
-        TimeSpan? retentionWindow = null)
+        TimeSpan? retentionWindow = null,
+        ISelfHostedRelayIdentityContext? selfHostedRelay = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _selfHostedRelay = selfHostedRelay;
         _pruneInterval = pruneInterval ?? TimeSpan.FromHours(24);
         _retentionWindow = retentionWindow ?? TimeSpan.FromDays(30);
     }
@@ -40,17 +44,24 @@ public sealed class RelayPreKeyDirectoryPruner : BackgroundService
         IEventPublisher eventPublisher,
         TimeProvider timeProvider,
         TimeSpan? pruneInterval = null,
-        TimeSpan? retentionWindow = null)
+        TimeSpan? retentionWindow = null,
+        ISelfHostedRelayIdentityContext? selfHostedRelay = null)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _selfHostedRelay = selfHostedRelay;
         _pruneInterval = pruneInterval ?? TimeSpan.FromHours(24);
         _retentionWindow = retentionWindow ?? TimeSpan.FromDays(30);
     }
 
     public async Task<int> SweepAsync(CancellationToken ct = default)
     {
+        if (_selfHostedRelay is not null && _selfHostedRelay.RelayIdentityId is null)
+        {
+            return 0;
+        }
+
         DateTimeOffset cutoffTime = _timeProvider.GetUtcNow() - _retentionWindow;
         int totalPurged;
 
