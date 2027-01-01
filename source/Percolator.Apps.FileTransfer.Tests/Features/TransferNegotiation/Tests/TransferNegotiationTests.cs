@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
@@ -77,7 +78,9 @@ public sealed class TransferNegotiationTests
             _certStore,
             _transportStore,
             _credentialClient,
-            _channelRelayLookup);
+            _channelRelayLookup,
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
     }
 
     [TearDown]
@@ -296,7 +299,9 @@ public sealed class TransferNegotiationTests
             _certStore,
             _transportStore,
             new FakeRelayTransferCredentialClient(),
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         DomainResult<TransferSessionId> result = await handler.InitiateTransferAsync(
             channelId,
@@ -369,7 +374,9 @@ public sealed class TransferNegotiationTests
             _certStore,
             _transportStore,
             new FakeRelayTransferCredentialClient(),
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),
@@ -414,7 +421,9 @@ public sealed class TransferNegotiationTests
             _certStore,
             _transportStore,
             new FakeRelayTransferCredentialClient(),
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),

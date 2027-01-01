@@ -664,6 +664,35 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
     }
 }
 
+public sealed class FakeRelayBlobClient : Percolator.Application.Ports.IRelayBlobClient
+{
+    public List<(Uri RelayUri, BlobId BlobId)> DeletedBlobs { get; } = [];
+    public DomainResult DeleteResult { get; set; } = DomainResult.Success();
+
+    public ValueTask<DomainResult<string>> UploadBlobAsync(
+        Uri relayUri,
+        BlobId blobId,
+        Stream ciphertextStream,
+        ChannelId channelId,
+        UploadFormToken uploadFormToken,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public ValueTask<DomainResult<Stream>> DownloadBlobAsync(
+        Uri relayUri,
+        BlobId blobId,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public ValueTask<DomainResult> DeleteBlobAsync(Uri relayUri, BlobId blobId, CancellationToken ct = default)
+    {
+        DeletedBlobs.Add((relayUri, blobId));
+        return ValueTask.FromResult(DeleteResult);
+    }
+}
+
 public sealed class InMemoryTransferSessionCertificateStore : ITransferSessionCertificateStore
 {
     private readonly ConcurrentDictionary<TransferSessionId, (CertSha256Fingerprint Fingerprint, byte[] CertDer, byte[] KeyPkcs8)> _store = new();

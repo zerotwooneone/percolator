@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
@@ -744,6 +745,8 @@ public sealed class TransferSessionRuntimeTests
         services.AddSingleton<IRelayTransferCredentialClient>(new FakeRelayTransferCredentialClient());
         services.AddSingleton<IRelayDirectory>(new FakeRelayDirectory());
         services.AddSingleton<IChannelRelayLookup>(new FakeChannelRelayLookup());
+        services.AddSingleton<Percolator.Application.Ports.IRelayBlobClient>(new FakeRelayBlobClient());
+        services.AddSingleton(typeof(Microsoft.Extensions.Logging.ILogger<>), typeof(Microsoft.Extensions.Logging.Abstractions.NullLogger<>));
 
         await using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions
         {
@@ -966,7 +969,9 @@ public sealed class TransferSessionRuntimeTests
             certStore,
             transportStore,
             relayCredentialClient,
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         FileTransferPayloadHandler payloadHandler = new(
             sessionRepo,

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
@@ -7,6 +8,7 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -33,6 +35,8 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
     private readonly ITransferSessionTransportStore _transportStore;
     private readonly IRelayTransferCredentialClient _relayTransferCredentialClient;
     private readonly IChannelRelayLookup _channelRelayLookup;
+    private readonly IRelayBlobClient _relayBlobClient;
+    private readonly ILogger<FileTransferActionHandler> _logger;
 
     public FileTransferActionHandler(
         ITransferSessionRepository sessionRepository,
@@ -48,7 +52,9 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         ITransferSessionCertificateStore certificateStore,
         ITransferSessionTransportStore transportStore,
         IRelayTransferCredentialClient relayTransferCredentialClient,
-        IChannelRelayLookup channelRelayLookup)
+        IChannelRelayLookup channelRelayLookup,
+        IRelayBlobClient relayBlobClient,
+        ILogger<FileTransferActionHandler> logger)
     {
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _fileStorage = fileStorage ?? throw new ArgumentNullException(nameof(fileStorage));
@@ -64,6 +70,8 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         _transportStore = transportStore ?? throw new ArgumentNullException(nameof(transportStore));
         _relayTransferCredentialClient = relayTransferCredentialClient ?? throw new ArgumentNullException(nameof(relayTransferCredentialClient));
         _channelRelayLookup = channelRelayLookup ?? throw new ArgumentNullException(nameof(channelRelayLookup));
+        _relayBlobClient = relayBlobClient ?? throw new ArgumentNullException(nameof(relayBlobClient));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult<TransferSessionId>> InitiateTransferAsync(
@@ -310,6 +318,7 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
 
         ReadOnlyMemory<byte> serializedManifest = _serializer.Serialize(manifest);
         ManifestDistribution manifestDist;
+        BlobReference? uploadedManifestBlob = null;
         if (serializedManifest.Length <= IngressTransferOfferValidator.MaxInlineManifestBytes)
         {
             manifestDist = ManifestDistribution.FromInline(InlineManifestData.FromSpan(serializedManifest.Span));
@@ -331,6 +340,7 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
             if (string.IsNullOrWhiteSpace(blobRef.RelayEndpointUri))
                 return DomainResult<TransferSessionId>.Failure(new DomainError("Transfer.MissingRelayEndpoint", "Manifest blob upload did not return a relay endpoint URI."));
 
+            uploadedManifestBlob = blobRef;
             manifestDist = ManifestDistribution.FromBlob(new ManifestBlobDescriptor(
                 blobRef.Id,
                 ChunkHash.FromBytes(blobRef.CiphertextSha256),
@@ -353,6 +363,20 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
             ct: ct);
         if (announceOutcome.IsFailure)
         {
+            // The uploaded manifest blob would be orphaned remotely — best-effort delete;
+            // never mask the original announce error.
+            if (uploadedManifestBlob is { } orphanBlob)
+            {
+                try
+                {
+                    await _relayBlobClient.DeleteBlobAsync(new Uri(orphanBlob.RelayEndpointUri), orphanBlob.Id, ct).ConfigureAwait(false);
+                }
+                catch (Exception deleteEx)
+                {
+                    _logger.LogWarning(deleteEx, "Failed to delete orphaned manifest blob {BlobId} after announce failure.", orphanBlob.Id);
+                }
+            }
+
             await _runtime.StopSessionAsync(sessionId, deleteCertificate: true, ct);
             session.MarkFailed(TransferTerminationReason.NetworkError, _clock);
             await _sessionRepository.SaveSessionAsync(session, ct);

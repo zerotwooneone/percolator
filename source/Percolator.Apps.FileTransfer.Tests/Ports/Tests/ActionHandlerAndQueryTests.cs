@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
@@ -81,7 +82,9 @@ public sealed class ActionHandlerAndQueryTests
             _certStore,
             _transportStore,
             _relayCredentialClient,
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         _reaperService = new TransferOfferReaperService(_sessionRepo, _clock);
     }
@@ -425,7 +428,9 @@ public sealed class ActionHandlerAndQueryTests
             recipientCertStore,
             recipientTransportStore,
             new FakeRelayTransferCredentialClient(),
-            new FakeChannelRelayLookup());
+            new FakeChannelRelayLookup(),
+            new FakeRelayBlobClient(),
+            NullLogger<FileTransferActionHandler>.Instance);
 
         DomainResult acceptResult = await recipientActionHandler.AcceptTransferAsync(
             sessionId,
