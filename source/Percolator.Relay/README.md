@@ -43,6 +43,19 @@ bash Deploy/dev-secrets.sh
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
+> **Run `up` only after staging.** `Deploy/secrets/` and
+> `Deploy/postgres/tls/` are bind-mount sources — if `compose up` runs
+> while they're missing, Docker auto-creates them **root-owned**, and the
+> staging commands then fail with `Permission denied`. Recover with
+> `sudo chown -R "$USER:$USER" Deploy/secrets Deploy/postgres/tls` (or
+> `sudo rm -rf` both and re-stage; regenerating rotates the relay's
+> signing identity).
+>
+> `dev-secrets.sh` cannot produce `relay_server_secret_params` (a libsignal
+> zkgroup blob) — see the comment inside the script / Deploy/README.md §
+> "Secret provisioning" for the generation snippet. The relay fails closed
+> at startup (`SECRET_FILE_UNREADABLE`) until the file exists.
+
 Full runbook — secret provisioning, split-role migrations, multi-relay
 cohabitation, Postgres hygiene, troubleshooting:
 [Deploy/README.md](Deploy/README.md).
