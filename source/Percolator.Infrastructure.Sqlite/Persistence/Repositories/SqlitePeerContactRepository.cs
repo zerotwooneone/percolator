@@ -110,6 +110,26 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
         ArgumentNullException.ThrowIfNull(contact);
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
+        var attemptedInsert = await UpsertAsync(db, contact, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException) when (attemptedInsert)
+        {
+            // Loser of a concurrent-insert race on (OwnerIdentityId, RemotePeerId):
+            // the row now exists — retry once on a fresh context where the update
+            // branch applies idempotently.
+            await using var retry = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            await UpsertAsync(retry, contact, cancellationToken).ConfigureAwait(false);
+            await retry.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <returns><c>true</c> when the insert branch ran (the row was absent at read time).</returns>
+    private static async Task<bool> UpsertAsync(
+        PercolatorDbContext db, PeerContact contact, CancellationToken cancellationToken)
+    {
         var ownerGuid = contact.OwnerIdentityId.Value;
         var remoteGuid = contact.RemotePeerId.Value;
         var pubKeyBytes = contact.PrimaryPublicKey?.Span.ToArray();
@@ -118,6 +138,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
         var existing = await db.PeerContacts
             .FirstOrDefaultAsync(c => c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid, cancellationToken);
 
+        var inserted = false;
         if (existing == null)
         {
             var entity = new PeerContactEntity
@@ -133,6 +154,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
                 UpdatedAtUtc = now
             };
             await db.PeerContacts.AddAsync(entity, cancellationToken);
+            inserted = true;
         }
         else
         {
@@ -170,6 +192,6 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
             db.PeerContactDevices.Remove(toRemove);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        return inserted;
     }
 }

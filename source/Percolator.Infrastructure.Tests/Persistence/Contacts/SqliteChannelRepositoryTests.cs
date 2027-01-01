@@ -110,4 +110,33 @@ public class SqliteChannelRepositoryTests
         loaded.RemotePeerId.Should().Be(peerId);
         loaded.Payloads.Should().ContainSingle(p => p.Id == payload.Id);
     }
+
+    [Test]
+    public async Task SaveDirectAsync_ConcurrentSaves_SameChannelId_Converge()
+    {
+        // Two simultaneous saves of the same deterministic ChannelId — whichever
+        // loses the insert race retries once through the update branch (REPO-010).
+        var channelId = ChannelId.New();
+        var ownerId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+        var now = DateTimeOffset.UtcNow;
+
+        var direct = DirectChannel.Rehydrate(
+            channelId,
+            ownerId,
+            peerId,
+            now,
+            now,
+            Array.Empty<ChannelPayload>());
+
+        var secondRepo = new SqliteChannelRepository(_testDb.ContextFactory);
+        await Task.WhenAll(
+            _repository.SaveDirectAsync(direct),
+            secondRepo.SaveDirectAsync(direct));
+
+        var loaded = await _repository.GetDirectByIdAsync(channelId);
+        loaded.Should().NotBeNull();
+        loaded!.Id.Should().Be(channelId);
+        loaded.RemotePeerId.Should().Be(peerId);
+    }
 }

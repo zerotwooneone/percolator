@@ -76,4 +76,34 @@ public class SqlitePeerContactRepositoryTests
         reloaded!.TrustLevel.Should().Be(PeerTrustLevel.Verified);
         reloaded.LastSeenAtUtc.Should().BeCloseTo(now, TimeSpan.FromSeconds(1));
     }
+
+    [Test]
+    public async Task SaveAsync_ConcurrentSaves_SamePeerKey_Converge()
+    {
+        // Two simultaneous saves of the same (OwnerIdentityId, RemotePeerId) key —
+        // whichever loses the insert race retries once through the update branch
+        // (REPO-010).
+        var ownerId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+        var nickname = ContactNickname.Create("Alice", peerId);
+
+        var contact = PeerContact.Rehydrate(
+            ownerId,
+            peerId,
+            nickname,
+            PeerTrustLevel.Tofu,
+            ContactState.Active,
+            DateTimeOffset.UtcNow.AddDays(-1),
+            lastSeenAtUtc: null,
+            primaryPublicKey: null);
+
+        var secondRepo = new SqlitePeerContactRepository(_testDb.ContextFactory);
+        await Task.WhenAll(
+            _repository.SaveAsync(contact),
+            secondRepo.SaveAsync(contact));
+
+        var loaded = await _repository.GetByPeerIdAsync(ownerId, peerId);
+        loaded.Should().NotBeNull();
+        loaded!.TrustLevel.Should().Be(PeerTrustLevel.Tofu);
+    }
 }
