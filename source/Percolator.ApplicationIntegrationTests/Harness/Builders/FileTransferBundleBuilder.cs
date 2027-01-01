@@ -123,6 +123,7 @@ public sealed class SwarmTransferDriver
         foreach (var recipient in recipients)
         {
             await WaitForSessionInDbAsync(recipient, TransferSessionState.PendingConsent, timeout).ConfigureAwait(false);
+            await WaitForTransportContextInDbAsync(recipient, timeout).ConfigureAwait(false);
         }
     }
 
@@ -215,6 +216,32 @@ public sealed class SwarmTransferDriver
         }
 
         throw new TimeoutException($"Timed out waiting for session {SessionId.Value} on {node.DisplayName} to reach DB state {expectedState}.");
+    }
+
+    private async Task WaitForTransportContextInDbAsync(TestPersonaNode node, TimeSpan timeout)
+    {
+        // The offer handler commits the session row and the transport-context row as two
+        // separate writes — PendingConsent is observable before the context lands, so
+        // accepting on the session signal alone can beat the second commit.
+        using var cts = new CancellationTokenSource(timeout);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        while (!cts.IsCancellationRequested)
+        {
+            using var scope = node.Services.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<ITransferSessionTransportStore>();
+            if (await store.GetTransportContextAsync(SessionId, cts.Token).ConfigureAwait(false) != null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false)) break;
+            }
+            catch (OperationCanceledException) { break; }
+        }
+
+        throw new TimeoutException($"Timed out waiting for transport context {SessionId.Value} on {node.DisplayName}.");
     }
 
     private async Task<TransferSession> WaitForRuntimeStateAsync(TestPersonaNode node, TransferSessionState expectedState, TimeSpan timeout)

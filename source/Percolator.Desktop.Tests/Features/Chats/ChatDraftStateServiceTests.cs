@@ -21,6 +21,7 @@ public sealed class ChatDraftStateServiceTests
 {
     private Mock<ICurrentPersonaService> _currentPersonaServiceMock = null!;
     private ChatDraftStateService _service = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private PublicIdentityId _personaA;
     private PublicIdentityId _personaB;
     private ChannelId _channel1;
@@ -33,7 +34,8 @@ public sealed class ChatDraftStateServiceTests
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(Observable.Empty<ActivePersonaModel?>());
 
-        _service = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        _service = new ChatDraftStateService(_currentPersonaServiceMock.Object, _eventBus, NullLogger<ChatDraftStateService>.Instance);
         _personaA = PublicIdentityId.New();
         _personaB = PublicIdentityId.New();
         _channel1 = ChannelId.New();
@@ -44,6 +46,7 @@ public sealed class ChatDraftStateServiceTests
     public void TearDown()
     {
         _service.Dispose();
+        _eventBus.Dispose();
     }
 
     [Test]
@@ -54,27 +57,38 @@ public sealed class ChatDraftStateServiceTests
         draft.Text.Should().BeEmpty();
         draft.CursorPosition.Should().Be(0);
         draft.Attachments.Should().BeEmpty();
-        draft.ExpireAfterSeconds.Should().BeNull();
     }
 
     [Test]
     public void SaveDraft_AndGetDraft_PersistsInRAM()
     {
-        var model = new ChatDraftModel("Hello world", 5, new[] { "file.pdf" }, 300);
+        var model = new ChatDraftModel("Hello world", 5, new[] { "file.pdf" });
         _service.SaveDraft(_personaA, _channel1, model);
 
         var retrieved = _service.GetDraft(_personaA, _channel1);
         retrieved.Text.Should().Be("Hello world");
         retrieved.CursorPosition.Should().Be(5);
         retrieved.Attachments.Should().ContainSingle().Which.Should().Be("file.pdf");
-        retrieved.ExpireAfterSeconds.Should().Be(300);
+    }
+
+    [Test]
+    public async Task GroupMemberRemoved_ClearsRemovedMembersDraftForThatChannel()
+    {
+        _service.SaveDraft(_personaA, _channel1, new ChatDraftModel("unsent", 0, Array.Empty<string>()));
+        _service.SaveDraft(_personaA, _channel2, new ChatDraftModel("other channel", 0, Array.Empty<string>()));
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupMemberRemovedApplicationEvent(
+            _channel1, _personaA, new EpochNumber(2), DateTimeOffset.UtcNow));
+
+        _service.GetDraft(_personaA, _channel1).Text.Should().BeEmpty();
+        _service.GetDraft(_personaA, _channel2).Text.Should().Be("other channel");
     }
 
     [Test]
     public void Drafts_AreIsolatedAcrossPersonas()
     {
-        var draftA = new ChatDraftModel("Persona A secret", 10, Array.Empty<string>(), null);
-        var draftB = new ChatDraftModel("Persona B message", 2, Array.Empty<string>(), 60);
+        var draftA = new ChatDraftModel("Persona A secret", 10, Array.Empty<string>());
+        var draftB = new ChatDraftModel("Persona B message", 2, Array.Empty<string>());
 
         _service.SaveDraft(_personaA, _channel1, draftA);
         _service.SaveDraft(_personaB, _channel1, draftB);
@@ -89,7 +103,7 @@ public sealed class ChatDraftStateServiceTests
         var emitted = new List<ChannelId>();
         using var sub = _service.DraftChanged.Subscribe(item => emitted.Add(item));
 
-        var model = new ChatDraftModel("To be cleared", 3, Array.Empty<string>(), null);
+        var model = new ChatDraftModel("To be cleared", 3, Array.Empty<string>());
         _service.SaveDraft(_personaA, _channel1, model);
         emitted.Should().HaveCount(1);
         emitted[0].Should().Be(_channel1);
@@ -104,9 +118,9 @@ public sealed class ChatDraftStateServiceTests
     [Test]
     public void ClearAllForPersona_RemovesOnlyTargetPersonaDrafts()
     {
-        _service.SaveDraft(_personaA, _channel1, new ChatDraftModel("Draft A1", 0, Array.Empty<string>(), null));
-        _service.SaveDraft(_personaA, _channel2, new ChatDraftModel("Draft A2", 0, Array.Empty<string>(), null));
-        _service.SaveDraft(_personaB, _channel1, new ChatDraftModel("Draft B1", 0, Array.Empty<string>(), null));
+        _service.SaveDraft(_personaA, _channel1, new ChatDraftModel("Draft A1", 0, Array.Empty<string>()));
+        _service.SaveDraft(_personaA, _channel2, new ChatDraftModel("Draft A2", 0, Array.Empty<string>()));
+        _service.SaveDraft(_personaB, _channel1, new ChatDraftModel("Draft B1", 0, Array.Empty<string>()));
 
         _service.ClearAllForPersona(_personaA);
 
@@ -124,8 +138,8 @@ public sealed class ChatDraftStateServiceTests
 
         using var service = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
 
-        service.SaveDraft(_personaA, _channel1, new ChatDraftModel("Draft A1", 0, Array.Empty<string>(), null));
-        service.SaveDraft(_personaB, _channel2, new ChatDraftModel("Draft B2", 0, Array.Empty<string>(), null));
+        service.SaveDraft(_personaA, _channel1, new ChatDraftModel("Draft A1", 0, Array.Empty<string>()));
+        service.SaveDraft(_personaB, _channel2, new ChatDraftModel("Draft B2", 0, Array.Empty<string>()));
 
         service.GetDraft(_personaA, _channel1).Text.Should().Be("Draft A1");
         service.GetDraft(_personaB, _channel2).Text.Should().Be("Draft B2");

@@ -28,6 +28,7 @@ using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk.Events;
 using R3;
@@ -54,7 +55,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private readonly IDialogService _dialogs;
     private readonly IWindowManager _windows;
     private readonly IFilePickerService _filePicker;
-    private readonly IAvatarImageProcessor _avatarImageProcessor;
+    private readonly IImageDownscalerService _imageDownscaler;
     private readonly TimeProvider _time;
     private readonly ILogger<ProfileInspectorViewModel> _logger;
 
@@ -97,6 +98,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     [ObservableProperty]
     private ObservableCollection<PeerInviteCandidateModel> _inviteCandidates = new();
 
+    [ObservableProperty]
+    private bool _showInviteEmptyState;
+
     public ProfileInspectorViewModel(
         IShellNavigationStateService navigation,
         ICurrentPersonaService currentPersona,
@@ -113,8 +117,8 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         IDialogService dialogs,
         IWindowManager windows,
         IFilePickerService filePicker,
+        IImageDownscalerService imageDownscaler,
         IEventSubscriber eventSubscriber,
-        IAvatarImageProcessor avatarImageProcessor,
         TimeProvider time,
         ILogger<ProfileInspectorViewModel> logger)
     {
@@ -133,18 +137,20 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _dialogs = dialogs ?? throw new ArgumentNullException(nameof(dialogs));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
-        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
+        _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _navigation.ActiveInspectorTarget
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(target => _ = target is null ? ClearAll() : LoadTargetAsync(target))
             .AddTo(ref Bag);
 
         // The inspector is a per-conversation surface: picking another conversation
         // closes the drawer rather than retargeting it mid-flight.
         _navigation.SelectedConversationId
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(_ =>
             {
                 if (_navigation.IsInspectorOpen.CurrentValue)
@@ -200,8 +206,19 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         // Remote admin edits (role/avatar/description) surface through the roster-sync
-        // event — group profile mutations publish no dedicated application event.
+        // event; locally committed mutations surface through GroupStateChanged.
         eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (Group?.ChannelId == evt.ChannelId)
+                {
+                    await LoadGroupAsync(evt.ChannelId, ++_loadVersion).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
+            .AddTo(ref Bag);
+
+        eventSubscriber.ObserveEvent<GroupStateChangedApplicationEvent>()
             .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {
@@ -580,16 +597,21 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private async Task ClearHistoryAsync(CancellationToken ct)
     {
         var persona = _currentPersona.CurrentPersona;
-        if (persona == null || DirectPeer is null) return;
+        var (channelId, prompt) = DirectPeer is { } direct
+            ? ((ChannelId?)direct.ChannelId, $"Erase all messages with {direct.DisplayName} on this device? The contact stays.")
+            : Group is { } group
+                ? (group.ChannelId, $"Erase all messages in {group.Title} on this device? You stay a member.")
+                : (null, string.Empty);
+        if (persona == null || channelId is not { } target) return;
 
         var confirm = await _dialogs.ShowAsync(new DialogRequest(
             "Clear History",
-            $"Erase all messages with {DirectPeer.DisplayName} on this device? The contact stays.",
+            prompt,
             "Clear History",
             "Cancel"), ct).ConfigureAwait(true);
         if (confirm != DialogResult.Primary) return;
 
-        var result = await _actions.ClearChannelHistoryAsync(persona.IdentityId, DirectPeer.ChannelId, ct).ConfigureAwait(true);
+        var result = await _actions.ClearChannelHistoryAsync(persona.IdentityId, target, ct).ConfigureAwait(true);
         if (result.IsFailure)
         {
             ErrorMessage = result.Error.Description;
@@ -662,7 +684,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     [RelayCommand]
     private void OpenMemberInspector(GroupMemberItemModel? member)
     {
-        if (member is null) return;
+        if (member is null || member.MemberId == _currentPersona.CurrentPersona?.IdentityId) return;
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, member.MemberId));
     }
 
@@ -694,7 +716,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         var paths = await _filePicker.PickFilesAsync("Select Group Avatar", allowMultiple: false, ct).ConfigureAwait(true);
         if (paths.Count == 0) return;
 
-        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
+        var png = await _imageDownscaler.LoadDownscaledPngAsync(paths[0], ct).ConfigureAwait(true);
         if (png is null)
         {
             ErrorMessage = "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.";
@@ -794,10 +816,18 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         var contacts = await _peerContactQuery.GetContactSummariesAsync(persona.IdentityId, ct).ConfigureAwait(true);
         var memberIds = Group.Members.Select(m => m.MemberId).ToHashSet();
+        var avatarByPeer = _conversations.Conversations
+            .Where(c => c.Kind == ConversationChannelKind.Direct)
+            .GroupBy(c => c.PeerOrGroupId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(c => c.AvatarBytes).FirstOrDefault(a => a is { Length: > 0 }));
         InviteCandidates = new ObservableCollection<PeerInviteCandidateModel>(
             contacts
-                .Where(c => !memberIds.Contains(c.IdentityId))
-                .Select(c => new PeerInviteCandidateModel(c.IdentityId, c.DisplayName)));
+                .Where(c => c.State == ContactState.Active && !memberIds.Contains(c.IdentityId))
+                .Select(c => new PeerInviteCandidateModel(
+                    c.IdentityId, c.DisplayName, avatarByPeer.GetValueOrDefault(c.IdentityId))));
+        ShowInviteEmptyState = InviteCandidates.Count == 0;
     }
 
     [RelayCommand]

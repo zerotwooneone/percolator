@@ -856,7 +856,7 @@ public partial class ChatComposerViewModel : ViewModelBase
         _draftStateService.SaveDraft(
             currentPersona.IdentityId,
             _channelId,
-            new ChatDraftModel(ComposerText, CaretIndex, Array.Empty<string>(), ExpireAfterSeconds: null));
+            new ChatDraftModel(ComposerText, CaretIndex, Array.Empty<string>()));
     }
 
     private void ClearAttachments()

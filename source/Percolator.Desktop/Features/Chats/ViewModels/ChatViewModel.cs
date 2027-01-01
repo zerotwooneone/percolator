@@ -363,6 +363,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         // A2: local marks and peer receipt applications refresh the transcript snapshot.
         eventSubscriber.ObserveEvent<ChannelMessagesReadEvent>()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 if (evt.ChannelId == _channelId)

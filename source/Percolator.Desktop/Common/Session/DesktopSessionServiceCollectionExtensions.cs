@@ -58,10 +58,6 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Dialog ViewModels (CreatePersonaDialogViewModel, DeletePersonaDialogViewModel, etc.)
         // are instantiated on-demand inside scoped dialog lifetimes via IWindowManager (ActivatorUtilities + IDialogContext).
         services.AddSingleton<IQrCodeGenerator, QrCodeGenerator>();
-        // Avalonia image decode lives behind an interface so ViewModels stay free of
-        // Avalonia.Media.Imaging ([VM-002]); registered here because dialog and drawer
-        // ViewModels resolve inside the session container, not the stage-1 executable.
-        services.AddSingleton<IAvatarImageProcessor, AvatarImageProcessor>();
         services.AddSingleton<ICurrentPersonaService, CurrentPersonaService>();
         services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ =>
             new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
@@ -148,6 +144,11 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddScoped<IPeerAvatarQueryService, Percolator.Application.Profiles.PeerAvatarQueryService>();
         services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();
 
+        // Group avatar cache ([UISS-011]): hash-keyed singleton feeding
+        // ConversationStateService's canonical AvatarBytes enrichment; resolves the
+        // scoped profile/serializer/blob services per call via IServiceScopeFactory.
+        services.AddSingleton<IGroupAvatarCache, GroupAvatarCache>();
+
         // App-payload dispatch surface for the mailbox drain (DRAIN-06): without these,
         // the shared IAppRouter registers no handlers and drained payloads die as
         // unhandled terminal rejections.
@@ -171,6 +172,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IImageDownscalerService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());
         services.AddSingleton(_ => stage1.GetRequiredService<TimeProvider>());
 

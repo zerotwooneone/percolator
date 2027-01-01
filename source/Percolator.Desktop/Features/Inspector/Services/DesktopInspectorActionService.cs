@@ -2,7 +2,6 @@ namespace Percolator.Desktop.Features.Inspector.Services;
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,8 +21,6 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.PluginSdk;
-using Percolator.PluginSdk.Security;
 
 public sealed class DesktopInspectorActionService : IInspectorActionService
 {
@@ -32,7 +29,7 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
     private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
     private readonly IRelayDirectory _relayDirectory;
-    private readonly ICurrentPersonaService _currentPersonaService;
+    private readonly IGroupAvatarCache _groupAvatarCache;
 
     public DesktopInspectorActionService(
         IServiceScopeFactory scopeFactory,
@@ -40,14 +37,14 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IRelayDeletionWorkflow relayDeletionWorkflow,
         IRelayDirectory relayDirectory,
-        ICurrentPersonaService currentPersonaService)
+        IGroupAvatarCache groupAvatarCache)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _peerVerificationWorkflow = peerVerificationWorkflow ?? throw new ArgumentNullException(nameof(peerVerificationWorkflow));
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
-        _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
+        _groupAvatarCache = groupAvatarCache ?? throw new ArgumentNullException(nameof(groupAvatarCache));
     }
 
     public async Task<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? seconds, CancellationToken ct = default)
@@ -108,64 +105,10 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
             .ConfigureAwait(false);
     }
 
-    public async Task<byte[]?> GetGroupAvatarBytesAsync(ChannelId channelId, CancellationToken ct = default)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        return await OffUiThread.RunAsync(async t =>
-        {
-            var profile = await scope.ServiceProvider.GetRequiredService<IGroupProfileQueryService>()
-                .GetGroupProfileAsync(channelId, t).ConfigureAwait(false);
-            if (profile?.Avatar is not GroupAvatarState.Custom custom)
-            {
-                return null;
-            }
-
-            var reference = scope.ServiceProvider.GetRequiredService<IGroupAvatarReferenceSerializer>()
-                .Deserialize(custom.Avatar.SerializedReference);
-            if (reference.IsFailure)
-            {
-                return null;
-            }
-
-            // Peer-supplied blob endpoint: this fetch auto-fires in the background with zero
-            // user interaction, so it fails closed — only the channel's relay or a
-            // persona-linked relay may be dialed.
-            var ownerId = _currentPersonaService.CurrentPersona?.IdentityId;
-            var linkedRelays = (await _relayDirectory.ListAsync(t).ConfigureAwait(false))
-                .Where(e => ownerId is { } oid && e.LinkedOwnerIdentityIds.Contains(oid))
-                .Select(e => e.Endpoint)
-                .ToArray();
-            if (TrustedEndpointValidator.Validate(
-                    reference.Value.RelayEndpointUri ?? string.Empty, profile.RelayEndpoint, linkedRelays)
-                    != EndpointValidationResult.AllowedTrusted)
-            {
-                return null;
-            }
-
-            var download = await scope.ServiceProvider.GetRequiredService<IBlobStorageService>()
-                .DownloadBlobAsync(new BlobDownloadRequest(reference.Value), ct: t).ConfigureAwait(false);
-            if (download.IsFailure)
-            {
-                return null;
-            }
-
-            await using var stream = download.Value.ContentStream;
-            using var buffer = new MemoryStream();
-            var chunk = new byte[81920];
-            long total = 0;
-            int read;
-            while ((read = await stream.ReadAsync(chunk, t).ConfigureAwait(false)) > 0)
-            {
-                total += read;
-                if (total > GroupAvatarImageRules.MaxAvatarImageBytes)
-                {
-                    return null;
-                }
-                buffer.Write(chunk, 0, read);
-            }
-            return buffer.ToArray();
-        }, ct).ConfigureAwait(false);
-    }
+    public async Task<byte[]?> GetGroupAvatarBytesAsync(ChannelId channelId, CancellationToken ct = default) =>
+        // The canonical fetch pipeline lives in the session-singleton GroupAvatarCache
+        // ([UISS-011]); no hint — callers here never carry the read model's hash.
+        await _groupAvatarCache.GetAvatarAsync(channelId, avatarHashHint: null, ct).ConfigureAwait(false);
 
     public async Task<DomainResult> RenameGroupAsync(
         ChannelId channelId, PublicIdentityId actorId, string newTitle, CancellationToken ct = default)

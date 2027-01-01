@@ -710,6 +710,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             command.TargetMemberId,
             committedGroup!.CurrentEpoch,
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
+        await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+            command.ChannelId,
+            command.ActorId,
+            committedGroup.CurrentEpoch,
+            GroupLedgerMutationKind.DeleteMember,
+            _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange!, ct, command.TargetMemberId).ConfigureAwait(false);
@@ -743,6 +749,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var (committedGroup, signedChange) = commitResult.Value;
         if (signedChange is not null)
         {
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                command.ChannelId,
+                command.ActorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyTitle,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
         }
 
@@ -778,6 +790,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var (committedGroup, signedChange) = commitResult.Value;
         if (signedChange is not null)
         {
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                channelId,
+                actorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyTimer,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, actorId, signedChange, ct).ConfigureAwait(false);
         }
 
@@ -846,6 +864,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var (committedGroup, signedChange) = commitResult.Value;
         if (signedChange is not null)
         {
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                command.ChannelId,
+                command.ActorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyAvatar,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
         }
 
@@ -891,6 +915,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var (committedGroup, signedChange) = commitResult.Value;
         if (signedChange is not null)
         {
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                command.ChannelId,
+                command.ActorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyDescription,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
         }
 
@@ -1045,6 +1075,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var (committedGroup, signedChange) = commitResult.Value;
         if (signedChange is not null)
         {
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                command.ChannelId,
+                command.ActorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyRole,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
         }
 
@@ -1101,6 +1137,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             committedGroup = commitResult.Value.Item1;
             var signedChange = commitResult.Value.Item2;
+            await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+                command.ChannelId,
+                command.ActorId,
+                committedGroup!.CurrentEpoch,
+                GroupLedgerMutationKind.AddPending,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
             await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
         }
 
@@ -1193,6 +1235,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var (committedGroup, signedChange) = commitResult.Value;
+        await _eventPublisher.PublishAsync(new GroupStateChangedApplicationEvent(
+            command.ChannelId,
+            command.ActorId,
+            committedGroup!.CurrentEpoch,
+            GroupLedgerMutationKind.ModifyMemberProfile,
+            _timeProvider.UtcNow), ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
         return DomainResult.Success();
     }

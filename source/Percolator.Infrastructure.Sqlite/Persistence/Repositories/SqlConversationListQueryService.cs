@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Persistence.Repositories;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
@@ -90,25 +91,41 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
                 .ToListAsync(ct).ConfigureAwait(false);
 
             var channelIdList = channels.Keys.ToList();
-            var unexpiredMessages = await db.ChatMessages
+
+            // Unread counts pushed into SQL as a GROUP BY — no message rows are
+            // materialized. AuthorId is a BLOB: the byte[] equality idiom
+            // (m.AuthorId != currentUserBytes) translates to a SQLite blob
+            // comparison, same as SqliteRelayPreKeyRepository's RoutingToken checks.
+            var unreadCountByChannel = await db.ChatMessages
                 .AsNoTracking()
                 .Where(m => channelIdList.Contains(m.ChannelId) &&
-                            (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
-                .ToListAsync(ct).ConfigureAwait(false);
+                            (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs) &&
+                            m.ReadAtUnixMs == null &&
+                            m.AuthorId != currentUserBytes)
+                .GroupBy(m => m.ChannelId)
+                .Select(g => new { ChannelId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(g => g.ChannelId, g => g.Count, ct).ConfigureAwait(false);
 
+            // Latest message per channel — one correlated query per channel,
+            // sequential because DbContext is not thread-safe. Returns at most
+            // O(channels) rows instead of every unexpired message.
             // Effective ordering matches SqlChatMessageQueryService: receive/send
             // ordering key first, message id as the deterministic same-ms tie-breaker.
-            var latestByChannel = unexpiredMessages
-                .GroupBy(m => m.ChannelId)
-                .ToDictionary(g => g.Key, g => g
+            var latestByChannel = new Dictionary<Guid, ChatMessageEntity>(channels.Count);
+            foreach (var channelId in channelIdList)
+            {
+                var latestMessage = await db.ChatMessages
+                    .AsNoTracking()
+                    .Where(m => m.ChannelId == channelId &&
+                                (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
                     .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
                     .ThenByDescending(m => m.Id)
-                    .First());
-
-            var unreadCountByChannel = unexpiredMessages
-                .Where(m => m.ReadAtUnixMs == null && !m.AuthorId.AsSpan().SequenceEqual(currentUserBytes))
-                .GroupBy(m => m.ChannelId)
-                .ToDictionary(g => g.Key, g => g.Count());
+                    .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+                if (latestMessage != null)
+                {
+                    latestByChannel[channelId] = latestMessage;
+                }
+            }
 
             var candidateAttachmentMessageIds = latestByChannel.Values
                 .Where(m => string.IsNullOrEmpty(m.Content) && !m.IsTombstone)
@@ -186,18 +203,21 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
                 .AsNoTracking()
                 .ToListAsync(ct).ConfigureAwait(false);
 
-            var unexpiredMessages = await db.ChatMessages
+            var latest = await db.ChatMessages
                 .AsNoTracking()
                 .Where(m => m.ChannelId == channel.Id &&
                             (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
-                .ToListAsync(ct).ConfigureAwait(false);
-
-            var latest = unexpiredMessages
                 .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
                 .ThenByDescending(m => m.Id)
-                .FirstOrDefault();
-            var unreadCount = unexpiredMessages
-                .Count(m => m.ReadAtUnixMs == null && !m.AuthorId.AsSpan().SequenceEqual(currentUserBytes));
+                .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+
+            var unreadCount = await db.ChatMessages
+                .AsNoTracking()
+                .Where(m => m.ChannelId == channel.Id &&
+                            (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs) &&
+                            m.ReadAtUnixMs == null &&
+                            m.AuthorId != currentUserBytes)
+                .CountAsync(ct).ConfigureAwait(false);
 
             var attachmentMessageIds = new HashSet<Guid>();
             if (latest != null && string.IsNullOrEmpty(latest.Content) && !latest.IsTombstone)
@@ -328,6 +348,13 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
             ? channelActivityMs
             : latest.ReceivedAtUnixMs ?? latest.TimestampUnixMs;
 
+        // Group-only avatar hint: every avatar mutation rewrites the serialized
+        // reference, so its hash flips on set/change and goes null on clear.
+        string? avatarHash = kind == ConversationChannelKind.Group
+            && channel.GroupAvatarSerializedReference is { } serializedReference
+            ? Convert.ToHexString(SHA256.HashData(serializedReference))[..16]
+            : null;
+
         return new ConversationSummaryReadModel(
             ChannelId.FromGuid(channel.Id),
             kind,
@@ -339,6 +366,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
             lastAuthorId,
             isPendingAcceptance,
             relayEndpoint,
-            relayIdentityId);
+            relayIdentityId,
+            avatarHash);
     }
 }

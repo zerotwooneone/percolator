@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using R3;
 
 public sealed class ConversationMuteStateService : IConversationMuteStateService
 {
@@ -15,6 +16,7 @@ public sealed class ConversationMuteStateService : IConversationMuteStateService
 
     private readonly IDesktopSettingsRepository _settings;
     private readonly ILogger<ConversationMuteStateService> _logger;
+    private readonly Subject<ConversationMuteChanged> _muteChanged = new();
 
     public ConversationMuteStateService(
         IDesktopSettingsRepository settings,
@@ -60,21 +62,34 @@ public sealed class ConversationMuteStateService : IConversationMuteStateService
         return state.IsMutedAt(nowUtc);
     }
 
-    public Task SetMuteAsync(
+    public Observable<ConversationMuteChanged> ConversationMuteChanged => _muteChanged;
+
+    public async Task SetMuteAsync(
         PublicIdentityId ownerId, ChannelId channelId, MuteDurationPreset preset, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        var value = preset switch
+        var (value, state) = preset switch
         {
-            MuteDurationPreset.Off => string.Empty,
-            MuteDurationPreset.Always => AlwaysSentinel,
-            MuteDurationPreset.OneHour => (nowUtc + TimeSpan.FromHours(1)).ToString("O", CultureInfo.InvariantCulture),
-            MuteDurationPreset.EightHours => (nowUtc + TimeSpan.FromHours(8)).ToString("O", CultureInfo.InvariantCulture),
-            MuteDurationPreset.OneDay => (nowUtc + TimeSpan.FromDays(1)).ToString("O", CultureInfo.InvariantCulture),
-            MuteDurationPreset.SevenDays => (nowUtc + TimeSpan.FromDays(7)).ToString("O", CultureInfo.InvariantCulture),
-            _ => string.Empty
+            MuteDurationPreset.Off =>
+                (string.Empty, (ConversationMuteState)ConversationMuteState.Off.Instance),
+            MuteDurationPreset.Always =>
+                (AlwaysSentinel, ConversationMuteState.Always.Instance),
+            MuteDurationPreset.OneHour =>
+                ((nowUtc + TimeSpan.FromHours(1)).ToString("O", CultureInfo.InvariantCulture),
+                    new ConversationMuteState.MutedUntil(nowUtc + TimeSpan.FromHours(1))),
+            MuteDurationPreset.EightHours =>
+                ((nowUtc + TimeSpan.FromHours(8)).ToString("O", CultureInfo.InvariantCulture),
+                    new ConversationMuteState.MutedUntil(nowUtc + TimeSpan.FromHours(8))),
+            MuteDurationPreset.OneDay =>
+                ((nowUtc + TimeSpan.FromDays(1)).ToString("O", CultureInfo.InvariantCulture),
+                    new ConversationMuteState.MutedUntil(nowUtc + TimeSpan.FromDays(1))),
+            MuteDurationPreset.SevenDays =>
+                ((nowUtc + TimeSpan.FromDays(7)).ToString("O", CultureInfo.InvariantCulture),
+                    new ConversationMuteState.MutedUntil(nowUtc + TimeSpan.FromDays(7))),
+            _ => (string.Empty, ConversationMuteState.Off.Instance)
         };
 
-        return _settings.SetAppSettingAsync(KeyFor(ownerId, channelId), value, ct);
+        await _settings.SetAppSettingAsync(KeyFor(ownerId, channelId), value, ct).ConfigureAwait(false);
+        _muteChanged.OnNext(new ConversationMuteChanged(ownerId, channelId, state));
     }
 
     private static string KeyFor(PublicIdentityId ownerId, ChannelId channelId) =>

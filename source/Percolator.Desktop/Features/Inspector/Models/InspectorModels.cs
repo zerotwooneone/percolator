@@ -67,6 +67,8 @@ public sealed record GroupMemberItemModel(
 {
     public bool IsAdmin => Role == ChannelRole.Admin;
     public bool IsActive => State is MembershipState.Active;
+    /// <summary>Invited-but-not-yet-joined members render an "Invited" badge in the roster.</summary>
+    public bool IsInvited => State is MembershipState.Invited;
 }
 
 /// <summary>Bindable state for the Group inspector variant.</summary>
@@ -101,4 +103,7 @@ public sealed record RelayInspectorModel
 }
 
 /// <summary>An uninvited contact offered in the group-invite flyout.</summary>
-public sealed record PeerInviteCandidateModel(PublicIdentityId PeerId, string DisplayName);
+public sealed record PeerInviteCandidateModel(
+    PublicIdentityId PeerId,
+    string DisplayName,
+    byte[]? AvatarBytes);

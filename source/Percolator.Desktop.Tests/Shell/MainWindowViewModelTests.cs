@@ -130,7 +130,8 @@ public sealed class MainWindowViewModelTests
             _peerDeletionWorkflowMock.Object,
             new Mock<IDesktopSettingsRepository>().Object,
             new Mock<IInspectorActionService>().Object,
-            new Mock<Percolator.PluginSdk.Events.IEventSubscriber>().Object,
+            new Mock<IConversationMuteStateService>().Object,
+            TimeProvider.System,
             NullLogger<ChatsSidebarViewModel>.Instance);
 
         var eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(
@@ -151,8 +152,8 @@ public sealed class MainWindowViewModelTests
             _dialogServiceMock.Object,
             _windowManagerMock.Object,
             new Mock<Percolator.Desktop.Common.Services.IFilePickerService>().Object,
+            new Mock<IImageDownscalerService>().Object,
             eventBus,
-            Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
             TimeProvider.System,
             NullLogger<ProfileInspectorViewModel>.Instance);
 

@@ -60,7 +60,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private readonly IRelayDirectory _relayDirectory;
     private readonly IDialogService _dialogService;
     private readonly IFilePickerService _filePickerService;
-    private readonly IAvatarImageProcessor _avatarImageProcessor;
+    private readonly IImageDownscalerService _imageDownscaler;
 
     private readonly ObservableCollection<PersonaRelayItemViewModel> _connectedRelays = new();
     public ReadOnlyObservableCollection<PersonaRelayItemViewModel> ConnectedRelays { get; }
@@ -75,7 +75,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         IRelayDirectory relayDirectory,
         IDialogService dialogService,
         IFilePickerService filePickerService,
-        IAvatarImageProcessor avatarImageProcessor)
+        IImageDownscalerService imageDownscaler)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
@@ -83,7 +83,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
-        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
+        _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
 
         ConnectedRelays = new ReadOnlyObservableCollection<PersonaRelayItemViewModel>(_connectedRelays);
 
@@ -238,7 +238,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
             return;
         }
 
-        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
+        var png = await _imageDownscaler.LoadDownscaledPngAsync(paths[0], ct).ConfigureAwait(true);
         if (png is null)
         {
             await _dialogService.ShowAsync(new DialogRequest(

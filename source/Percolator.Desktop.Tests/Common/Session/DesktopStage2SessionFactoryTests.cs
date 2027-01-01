@@ -38,6 +38,7 @@ public sealed class DesktopStage2SessionFactoryTests
         stage1Services.AddSingleton(Mock.Of<IToastService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
+        stage1Services.AddSingleton(Mock.Of<IImageDownscalerService>());
         stage1Services.AddSingleton(TimeProvider.System);
 
         _stage1Provider = stage1Services.BuildServiceProvider();

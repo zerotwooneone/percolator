@@ -67,6 +67,19 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
             })
             .AddTo(ref _eventBag);
 
+        // Leaving or being evicted from a group must tear down its cached chat scope — but only
+        // when the removed member is the active persona; another member's eviction must not kill
+        // our live session while we remain in the group.
+        eventSubscriber.ObserveEvent<GroupMemberRemovedApplicationEvent>()
+            .Subscribe(evt =>
+            {
+                if (evt.MemberId == _currentPersonaService.CurrentPersona?.IdentityId)
+                {
+                    EvictChat(evt.ChannelId);
+                }
+            })
+            .AddTo(ref _eventBag);
+
         eventSubscriber.ObserveEvent<ChannelHistoryClearedEvent>()
             .Subscribe(evt =>
             {

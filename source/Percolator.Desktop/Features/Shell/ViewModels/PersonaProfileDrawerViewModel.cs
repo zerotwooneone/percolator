@@ -22,7 +22,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IFilePickerService _filePickerService;
-    private readonly IAvatarImageProcessor _avatarImageProcessor;
+    private readonly IImageDownscalerService _imageDownscaler;
     private readonly IDialogService _dialogService;
     private readonly IToastService _toastService;
     private readonly ILogger<PersonaProfileDrawerViewModel> _logger;
@@ -31,7 +31,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IPersonaDirectory personaDirectory,
         IFilePickerService filePickerService,
-        IAvatarImageProcessor avatarImageProcessor,
+        IImageDownscalerService imageDownscaler,
         IDialogService dialogService,
         IToastService toastService,
         IIdenticonGenerator identicons,
@@ -40,7 +40,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
-        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
+        _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         ArgumentNullException.ThrowIfNull(identicons);
@@ -97,7 +97,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
             return;
         }
 
-        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
+        var png = await _imageDownscaler.LoadDownscaledPngAsync(paths[0], ct).ConfigureAwait(true);
         if (png is null)
         {
             await _dialogService.ShowAsync(new DialogRequest(
@@ -154,4 +154,5 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     }
 
     private bool CanSaveProfile() => !IsSaving && !HasErrors;
+
 }

@@ -368,6 +368,64 @@ public sealed class SqlConversationListQueryServiceTests
         groupSummary.Title.Should().Be("Engineering Team");
         groupSummary.RemotePeerId.Should().BeNull();
         groupSummary.IsPendingAcceptance.Should().BeFalse();
+        groupSummary.AvatarHash.Should().BeNull();
+    }
+
+    [Test]
+    public async Task GroupChannel_ProjectsAvatarHashFromSerializedReference()
+    {
+        using var testDb = new SqliteTestDb();
+        var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
+
+        var currentUserId = Domain.Identities.PublicIdentityId.New();
+        var groupChannelId = Guid.NewGuid();
+        var serializedReference = new byte[] { 0x01, 0x02, 0x03 };
+
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = groupChannelId,
+            Type = 1,
+            Name = "Avatared",
+            GroupAvatarSerializedReference = serializedReference,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+
+        testDb.DbContext.ChatChannelMembers.Add(new ChatChannelMemberEntity
+        {
+            ChannelId = groupChannelId,
+            MemberIdentityId = currentUserId.Value,
+            Role = 0,
+            MembershipStatus = 0,
+            JoinedAtEpoch = 0,
+            StateChangedAtUtc = DateTimeOffset.UtcNow
+        });
+
+        // A direct channel must never carry the group avatar hint.
+        var directChannelId = Guid.NewGuid();
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = directChannelId,
+            Type = 0,
+            Name = "Direct",
+            OwnerIdentityId = currentUserId.Value,
+            RemotePeerId = Domain.Identities.PublicIdentityId.New().Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+
+        await testDb.DbContext.SaveChangesAsync();
+
+        var summaries = await convQueryService.GetConversationsAsync(
+            currentUserId,
+            currentTimestampMs: 5000UL);
+
+        var expected = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(serializedReference))[..16];
+        summaries.Should().ContainSingle(s => s.Kind == ConversationChannelKind.Group)
+            .Which.AvatarHash.Should().Be(expected);
+        summaries.Should().ContainSingle(s => s.Kind == ConversationChannelKind.Direct)
+            .Which.AvatarHash.Should().BeNull();
     }
 
     [Test]

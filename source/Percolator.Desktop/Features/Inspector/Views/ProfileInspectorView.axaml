@@ -257,18 +257,34 @@
                                         IsVisible="{Binding Group.IsLocalPersonaAdmin}">
                                     <Button.Flyout>
                                         <Flyout>
-                                            <ListBox ItemsSource="{Binding InviteCandidates}"
-                                                     MaxHeight="240">
-                                                <ListBox.ItemTemplate>
-                                                    <DataTemplate x:DataType="m:PeerInviteCandidateModel">
-                                                        <Button Command="{Binding $parent[ListBox].((vm:ProfileInspectorViewModel)DataContext).InviteMemberCommand}"
-                                                                CommandParameter="{Binding}"
-                                                                HorizontalAlignment="Stretch">
-                                                            <TextBlock Text="{Binding DisplayName}" />
-                                                        </Button>
-                                                    </DataTemplate>
-                                                </ListBox.ItemTemplate>
-                                            </ListBox>
+                                            <StackPanel>
+                                                <TextBlock Text="No contacts available to invite"
+                                                           IsVisible="{Binding ShowInviteEmptyState}"
+                                                           Opacity="0.6"
+                                                           Margin="8" />
+                                                <ListBox ItemsSource="{Binding InviteCandidates}"
+                                                         MaxHeight="240">
+                                                    <ListBox.ItemTemplate>
+                                                        <DataTemplate x:DataType="m:PeerInviteCandidateModel">
+                                                            <Button Command="{Binding $parent[ListBox].((vm:ProfileInspectorViewModel)DataContext).InviteMemberCommand}"
+                                                                    CommandParameter="{Binding}"
+                                                                    HorizontalAlignment="Stretch">
+                                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                    <controls:PeerAvatar DisplayName="{Binding DisplayName}"
+                                                                                         IdentityKeyHex="{Binding PeerId.Value}"
+                                                                                         AvatarBytes="{Binding AvatarBytes}"
+                                                                                         AvatarSize="28"
+                                                                                         ShowPresence="False"
+                                                                                         VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                               VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ListBox.ItemTemplate>
+                                                </ListBox>
+                                            </StackPanel>
                                         </Flyout>
                                     </Button.Flyout>
                                 </Button>
@@ -291,27 +307,34 @@
                                                     CommandParameter="{Binding}">
                                                 <StackPanel>
                                                     <TextBlock Text="{Binding DisplayName}" FontSize="12" />
-                                                    <TextBlock Text="{Binding Role}" FontSize="10"
-                                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock Text="{Binding Role}" FontSize="10"
+                                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        <Border IsVisible="{Binding IsInvited}"
+                                                                CornerRadius="3"
+                                                                Padding="4,0"
+                                                                Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                                            <TextBlock Text="Invited" FontSize="10"
+                                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
                                                 </StackPanel>
                                             </Button>
                                             <StackPanel Grid.Column="2" Orientation="Horizontal">
                                                 <Button Classes="shell-icon"
+                                                        Content="↑"
                                                         ToolTip.Tip="Make admin"
                                                         Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).PromoteMemberCommand}"
                                                         CommandParameter="{Binding}"
-                                                        IsVisible="{Binding CanPromote}">
-                                                    Content="↑"
-                                                </Button>
+                                                        IsVisible="{Binding CanPromote}" />
                                                 <!-- Wrapper keeps the reason tooltip reachable while the button is disabled. -->
                                                 <Border ToolTip.Tip="{Binding DemoteDisabledReason, TargetNullValue='Revoke admin', FallbackValue='Revoke admin'}"
                                                         IsVisible="{Binding CanDemote}">
                                                     <Button Classes="shell-icon"
+                                                            Content="↓"
                                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).DemoteMemberCommand}"
                                                             CommandParameter="{Binding}"
-                                                            IsEnabled="{Binding IsDemoteEnabled}">
-                                                        Content="↓"
-                                                    </Button>
+                                                            IsEnabled="{Binding IsDemoteEnabled}" />
                                                 </Border>
                                             </StackPanel>
                                             <Button Grid.Column="3" Classes="shell-icon"
@@ -326,6 +349,9 @@
                             </ItemsControl>
                         </StackPanel>
 
+                        <Button Content="Clear History"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding ClearHistoryCommand}" />
                         <Button Content="Leave Group"
                                 Classes="danger"
                                 HorizontalAlignment="Stretch"

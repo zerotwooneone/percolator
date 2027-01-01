@@ -12,9 +12,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
-using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
-using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Behaviors;
 using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Navigation;
@@ -28,8 +26,8 @@ using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.ViewModels;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -48,11 +46,12 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
     private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly IDesktopSettingsRepository _settings;
     private readonly IInspectorActionService _inspectorActions;
+    private readonly IConversationMuteStateService _muteState;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<ChatsSidebarViewModel> _logger;
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
     private readonly ObservableList<ConversationSummaryModel> _groupList = new();
-    private readonly Dictionary<Guid, byte[]> _avatarCache = new();
     private readonly object _lock = new();
     private RelayChatOrderDto? _chatOrder;
 
@@ -105,7 +104,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IDesktopSettingsRepository settings,
         IInspectorActionService inspectorActions,
-        IEventSubscriber eventSubscriber,
+        IConversationMuteStateService muteState,
+        TimeProvider timeProvider,
         ILogger<ChatsSidebarViewModel> logger)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -117,7 +117,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
-        ArgumentNullException.ThrowIfNull(eventSubscriber);
+        _muteState = muteState ?? throw new ArgumentNullException(nameof(muteState));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var directView = _directList.CreateView(x => x);
@@ -172,41 +173,6 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
                 }
 
                 ApplySelectionFlags();
-            })
-            .AddTo(ref Bag);
-
-        eventSubscriber.ObserveEvent<GroupAvatarChangedApplicationEvent>()
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(evt =>
-            {
-                lock (_lock)
-                {
-                    _avatarCache.Remove(evt.ChannelId.Value);
-                }
-            })
-            .AddTo(ref Bag);
-
-        // Remote avatar changes arrive via roster-sync rebase without a domain event —
-        // drop the cached bytes so the next refresh re-reads the blob.
-        eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(evt =>
-            {
-                lock (_lock)
-                {
-                    _avatarCache.Remove(evt.ChannelId.Value);
-                }
-            })
-            .AddTo(ref Bag);
-
-        _currentPersonaService.CurrentPersonaChanged
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(_ =>
-            {
-                lock (_lock)
-                {
-                    _avatarCache.Clear();
-                }
             })
             .AddTo(ref Bag);
     }
@@ -336,6 +302,112 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         if (result.IsFailure)
         {
             _logger.LogWarning("Delete Contact failed for {PeerId}: {Error}", conversation.PeerOrGroupId, result.Error.Description);
+        }
+    }
+
+    /// <summary>
+    /// Context-menu [ Contact Info / Group Info ] — opens the inspector for the row's
+    /// target. Selection MUST change before <see cref="IShellNavigationStateService.OpenInspector"/>:
+    /// the inspector closes whenever <c>SelectedConversationId</c> changes while open, so
+    /// opening first would instantly close it again.
+    /// </summary>
+    [RelayCommand]
+    private void OpenConversationInspector(ConversationSummaryModel? conversation)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        _navigationService.SelectConversation(channelId);
+        _navigationService.OpenInspector(conversation.Kind == ConversationChannelKind.Group
+            ? new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(channelId.Value))
+            : new InspectorTarget(InspectorTargetKind.DirectPeer, conversation.PeerOrGroupId));
+    }
+
+    /// <summary>Context-menu [ Mute / Unmute ] — quick-toggle between Off and Always;
+    /// finer presets live on the inspector's mute combo.</summary>
+    [RelayCommand]
+    private async Task ToggleConversationMuteAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        await _muteState.SetMuteAsync(
+            persona.IdentityId,
+            channelId,
+            conversation.IsMuted ? MuteDurationPreset.Off : MuteDurationPreset.Always,
+            _timeProvider.GetUtcNow(),
+            ct).ConfigureAwait(true);
+    }
+
+    /// <summary>Context-menu [ Clear History ] — erases the local message view for either
+    /// row kind; the contact / membership stays.</summary>
+    [RelayCommand]
+    private async Task ClearConversationHistoryAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation?.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Clear History",
+            $"Erase all messages in {conversation.DisplayName} on this device? The conversation stays.",
+            "Clear History",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _inspectorActions
+            .ClearChannelHistoryAsync(persona.IdentityId, channelId, ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Clear History failed for channel {ChannelId}: {Error}", channelId.Value, result.Error.Description);
+        }
+    }
+
+    /// <summary>Context-menu [ Leave Group ] — self-eviction mirroring the inspector's
+    /// Leave Group; publishes GroupMemberRemoved so session/draft teardown fires.</summary>
+    [RelayCommand]
+    private async Task LeaveGroupAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation is null || conversation.Kind != ConversationChannelKind.Group
+            || conversation.ConversationId is not { } channelId)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Leave Group",
+            $"Leave {conversation.DisplayName}? You will no longer receive its messages.",
+            "Leave Group",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _inspectorActions
+            .EvictGroupMemberAsync(channelId, persona.IdentityId, persona.IdentityId, ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Leave Group failed for channel {ChannelId}: {Error}", channelId.Value, result.Error.Description);
         }
     }
 
@@ -567,70 +639,10 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             // ConversationId is null for pending-outbound rows — key on the full identity tuple.
             ObservableListDiff.SyncInPlace(_directList, direct, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
             ObservableListDiff.SyncInPlace(_groupList, groups, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
-
-            // Bounded + persona-scoped: only keep cached avatar bytes for channels in
-            // the currently filtered group list.
-            var visibleChannelIds = groups.Where(c => c.ConversationId is { })
-                .Select(c => c.ConversationId!.Value.Value)
-                .ToHashSet();
-            foreach (var cachedId in _avatarCache.Keys.ToList())
-            {
-                if (!visibleChannelIds.Contains(cachedId))
-                {
-                    _avatarCache.Remove(cachedId);
-                }
-            }
         }
 
         DirectCount = direct.Count;
         GroupCount = groups.Count;
         ApplySelectionFlags();
-        _ = RefreshGroupAvatarsAsync(groups);
-    }
-
-    /// <summary>
-    /// Fills group avatars from the encrypted blob store — <see cref="ConversationStateService"/>
-    /// does not carry group avatar bytes, so the sidebar resolves them lazily, at most
-    /// once per channel per session.
-    /// </summary>
-    private async Task RefreshGroupAvatarsAsync(IReadOnlyList<ConversationSummaryModel> groups)
-    {
-        foreach (var group in groups)
-        {
-            if (group.ConversationId is not { } channelId || group.AvatarBytes is { Length: > 0 })
-            {
-                continue;
-            }
-
-            byte[]? cached;
-            lock (_lock)
-            {
-                _avatarCache.TryGetValue(channelId.Value, out cached);
-            }
-            if (cached is { Length: > 0 })
-            {
-                group.AvatarBytes = cached;
-                continue;
-            }
-
-            try
-            {
-                var bytes = await _inspectorActions
-                    .GetGroupAvatarBytesAsync(channelId)
-                    .ConfigureAwait(true);
-                if (bytes is { Length: > 0 })
-                {
-                    lock (_lock)
-                    {
-                        _avatarCache[channelId.Value] = bytes;
-                    }
-                    group.AvatarBytes = bytes;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Group avatar fetch failed for channel {ChannelId}", channelId.Value);
-            }
-        }
     }
 }

@@ -38,7 +38,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
     private readonly IConversationStateService _conversationStateService;
     private readonly IGroupLifecycleService _groupLifecycleService;
     private readonly IFilePickerService _filePickerService;
-    private readonly IAvatarImageProcessor _avatarImageProcessor;
+    private readonly IImageDownscalerService _imageDownscaler;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<GroupCreationDialogViewModel> _logger;
 
@@ -88,7 +88,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         IConversationStateService conversationStateService,
         IGroupLifecycleService groupLifecycleService,
         IFilePickerService filePickerService,
-        IAvatarImageProcessor avatarImageProcessor,
+        IImageDownscalerService imageDownscaler,
         TimeProvider timeProvider,
         ILogger<GroupCreationDialogViewModel> logger)
     {
@@ -99,7 +99,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
         _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
-        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
+        _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -208,7 +208,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
             return;
         }
 
-        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
+        var png = await _imageDownscaler.LoadDownscaledPngAsync(paths[0], ct).ConfigureAwait(true);
         if (png is null)
         {
             ErrorMessage = "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.";

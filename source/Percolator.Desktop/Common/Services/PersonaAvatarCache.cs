@@ -1,6 +1,6 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
-using System.Collections.Concurrent;
+using Percolator.Desktop.Common.Collections;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Threading;
@@ -21,7 +21,8 @@ namespace Percolator.Desktop.Common.Services;
 /// </summary>
 public sealed class PersonaAvatarCache : IPersonaAvatarCache
 {
-    private readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer), (uint Revision, byte[] Png)> _cache = new();
+    private const int MaxEntries = 256;
+    private readonly BoundedLruCache<(PublicIdentityId Owner, PublicIdentityId Peer), (uint Revision, byte[] Png)> _cache = new(MaxEntries);
     private readonly IServiceScopeFactory _scopeFactory;
     private DisposableBag _bag;
 
@@ -31,7 +32,7 @@ public sealed class PersonaAvatarCache : IPersonaAvatarCache
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         eventSubscriber.ObserveEvent<PeerProfileUpdatedApplicationEvent>()
-            .Subscribe(evt => _cache.TryRemove((evt.OwnerIdentityId, evt.PeerId), out _))
+            .Subscribe(evt => _cache.Remove((evt.OwnerIdentityId, evt.PeerId)))
             .AddTo(ref _bag);
     }
 
@@ -49,7 +50,7 @@ public sealed class PersonaAvatarCache : IPersonaAvatarCache
             return null;
         }
 
-        if (_cache.TryGetValue((ownerId, peerId), out var cached) && cached.Revision == profile.Revision)
+        if (_cache.TryGet((ownerId, peerId), out var cached) && cached.Revision == profile.Revision)
         {
             return cached.Png;
         }
@@ -59,7 +60,7 @@ public sealed class PersonaAvatarCache : IPersonaAvatarCache
         if (avatar is { Length: > 0 })
         {
             var png = avatar.ToArray();
-            _cache[(ownerId, peerId)] = (profile.Revision, png);
+            _cache.Set((ownerId, peerId), (profile.Revision, png));
             return png;
         }
 

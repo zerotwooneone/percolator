@@ -31,6 +31,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
 using R3;
@@ -157,8 +158,8 @@ public sealed class ProfileInspectorViewModelTests
         _dialogsMock.Object,
         _windowsMock.Object,
         _filePickerMock.Object,
+        new ImageDownscalerService(),
         _eventBus,
-        Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
         TimeProvider.System,
         NullLogger<ProfileInspectorViewModel>.Instance);
 
@@ -289,6 +290,150 @@ public sealed class ProfileInspectorViewModelTests
         vm.Group.Members.Single(m => m.MemberId == _personaId).CanEvict.Should().BeFalse(
             "admin cannot evict themselves via the evict button");
         vm.TitleDraft.Should().Be("Team");
+    }
+
+    [Test]
+    public async Task LoadInviteCandidates_FiltersToActiveContactsAndEnrichesAvatars()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var memberId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(memberId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var activePeer = PublicIdentityId.New();
+        var pendingPeer = PublicIdentityId.New();
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            ChannelId.New(), activePeer, "Bob", ConversationChannelKind.Direct,
+            ConversationRouteType.Relayed, relayId: null, lastMessageSnippet: "",
+            lastActivityUtc: DateTimeOffset.UtcNow, avatarBytes: png));
+        _peerContactQueryMock
+            .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PeerContactSummaryReadModel>
+            {
+                new(activePeer, "Bob", PeerTrustLevel.Tofu, ContactState.Active,
+                    DateTimeOffset.UtcNow, false),
+                new(memberId, "Carol", PeerTrustLevel.Tofu, ContactState.Active,
+                    DateTimeOffset.UtcNow, false),
+                new(pendingPeer, "Dave", PeerTrustLevel.Untrusted, ContactState.PendingApproval,
+                    DateTimeOffset.UtcNow, false),
+            });
+
+        await vm.LoadInviteCandidatesCommand.ExecuteAsync(null);
+
+        var candidate = vm.InviteCandidates.Should().ContainSingle().Subject;
+        candidate.PeerId.Should().Be(activePeer,
+            "members and non-Active contacts are excluded from the invite flyout");
+        candidate.AvatarBytes.Should().BeSameAs(png,
+            "candidates surface the canonical conversation avatar");
+        vm.ShowInviteEmptyState.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task LoadInviteCandidates_WhenNoEligibleContacts_ShowsEmptyState()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+        _peerContactQueryMock
+            .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PeerContactSummaryReadModel>
+            {
+                new(PublicIdentityId.New(), "Dave", PeerTrustLevel.Untrusted, ContactState.PendingApproval,
+                    DateTimeOffset.UtcNow, false),
+            });
+
+        await vm.LoadInviteCandidatesCommand.ExecuteAsync(null);
+
+        vm.InviteCandidates.Should().BeEmpty();
+        vm.ShowInviteEmptyState.Should().BeTrue();
+    }
+
+    [Test]
+    public void OpenInspector_Group_MarksInvitedMembers()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var invitedId = PublicIdentityId.New();
+        var activeId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(invitedId, ChannelRole.Member, new MembershipState.Invited(_personaId, DateTimeOffset.UtcNow)),
+                new(activeId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.Group!.Members.Single(m => m.MemberId == invitedId).IsInvited.Should().BeTrue();
+        vm.Group.Members.Single(m => m.MemberId == invitedId).IsActive.Should().BeFalse();
+        vm.Group.Members.Single(m => m.MemberId == activeId).IsInvited.Should().BeFalse();
+    }
+
+    [Test]
+    public void OpenMemberInspector_SelfMember_DoesNotNavigate()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var self = vm.Group!.Members.Single(m => m.MemberId == _personaId);
+        vm.OpenMemberInspectorCommand.Execute(self);
+
+        _navigation.ActiveInspectorTarget.CurrentValue.Should().BeEquivalentTo(
+            new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)),
+            "opening your own member row must not navigate to a broken self Contact Info");
+    }
+
+    [Test]
+    public async Task ClearHistory_GroupTarget_ClearsGroupChannel()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        await vm.ClearHistoryCommand.ExecuteAsync(null);
+
+        _actionsMock.Verify(
+            a => a.ClearChannelHistoryAsync(_personaId, channelId, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Test]
@@ -496,6 +641,60 @@ public sealed class ProfileInspectorViewModelTests
         vm.DescriptionDraft.Should().Be("ops channel");
         vm.SelectedTimerOption.Should().NotBeNull();
         vm.SelectedTimerOption!.Seconds.Should().Be(3600u);
+    }
+
+    [Test]
+    public async Task GroupStateChanged_MatchingChannel_ReloadsGroupSurface()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var title = "Team Title";
+        _groupProfileMock
+            .Setup(g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new GroupProfileReadModel(
+                channelId, title, null, new GroupAvatarState.None(), null,
+                new List<GroupMemberReadModel>(), null));
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+        vm.Group!.Title.Should().Be("Team Title");
+
+        title = "Renamed Team";
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            channelId, _personaId, new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+
+        vm.Group!.Title.Should().Be("Renamed Team",
+            "a locally committed group mutation must refresh the open inspector");
+    }
+
+    [Test]
+    public async Task GroupStateChanged_OtherChannel_LeavesGroupSurface()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupProfileMock
+            .Setup(g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GroupProfileReadModel(
+                channelId, "Team Title", null, new GroupAvatarState.None(), null,
+                new List<GroupMemberReadModel>(), null));
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            ChannelId.New(), _personaId, new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+
+        vm.Group!.Title.Should().Be("Team Title");
+        _groupProfileMock.Verify(
+            g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "mutations on other channels must not reload the open inspector");
     }
 
     [Test]
