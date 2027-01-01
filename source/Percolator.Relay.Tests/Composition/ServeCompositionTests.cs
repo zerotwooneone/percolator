@@ -69,7 +69,12 @@ public sealed class ServeCompositionTests
 
         var steps = host.Services.GetRequiredService<IReadOnlyList<IRelayLifecycleStep>>();
 
-        steps.Select(s => s.Name).Should().NotContain("ApplyMigrations");
+        steps.Select(s => s.Name).Should().Equal(
+            "InitializeBlobRoot",
+            "StartHostedServices",
+            "ResolveRelayIdentity",
+            "StartStunResponder",
+            "StartTransport");
     }
 
     [Test]
@@ -80,7 +85,12 @@ public sealed class ServeCompositionTests
 
         var steps = host.Services.GetRequiredService<IReadOnlyList<IRelayLifecycleStep>>();
 
-        steps.Select(s => s.Name).Should().NotContain("StartStunResponder");
+        steps.Select(s => s.Name).Should().Equal(
+            "InitializeBlobRoot",
+            "ApplyMigrations",
+            "StartHostedServices",
+            "ResolveRelayIdentity",
+            "StartTransport");
     }
 
     [Test]
