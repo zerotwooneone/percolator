@@ -166,6 +166,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var account = new RelayDeviceAccountId(ownerIdentityId, deviceId);
 
         // First-time account claim requires Account-IK proof-of-possession when no prior drain token is presented.
+        IdentityKey? requestIdentityKey = null;
         if (!request.HasExistingDrainToken)
         {
             if (request.IdentityKey.Length != 32 || request.PopSignature.Length != 64)
@@ -179,6 +180,8 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             {
                 throw new RpcException(new Status(StatusCode.PermissionDenied, "Account identity key proof-of-possession verification failed."));
             }
+
+            requestIdentityKey = identityKey;
         }
 
         var policy = _policyProvider.GetPolicy();
@@ -217,6 +220,17 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         {
             if (pending != null && pending.Status == RegistrationModerationStatus.Approved)
             {
+                // Approval binds the ACI to the IK proven when the row was staged —
+                // a fresh PoP under a different key cannot squat the approved slot
+                // (HAZ-RELAY-IDENTITY-SQUAT). Drain-token re-claims carry no IK; the
+                // drain credential authenticates them at provisioning instead.
+                if (!request.HasExistingDrainToken
+                    && !CryptographicOperations.FixedTimeEquals(
+                        pending.ApplicantIdentityKey.Span, request.IdentityKey.Span))
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "Approved registration is bound to a different identity key."));
+                }
+
                 return await ProvisionMailboxAsync(request, account, registrationId, context);
             }
 
@@ -230,19 +244,26 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 throw new RpcException(new Status(StatusCode.ResourceExhausted, "Registration queue is full."));
             }
 
-            var registration = new PendingMailboxRegistration(
-                _relayIdentityId,
-                ownerIdentityId,
-                RegistrationModerationStatus.PendingApproval,
-                _timeProvider.UtcNow);
-
-            await _pendingRegistrationRepo.SaveAsync(registration, context.CancellationToken);
-
-            return new RegisterMailboxResponse
+            // Pending moderation rows bind a first-time claim's ACI to its proven IK —
+            // only PoP claims stage rows; drain-token re-claims are authenticated by
+            // the drain credential inside ProvisionMailboxAsync.
+            if (requestIdentityKey is { } stagedKey)
             {
-                Success = true,
-                RegistrationStatus = RegistrationStatusProto.RegistrationStatusPendingApproval
-            };
+                var registration = new PendingMailboxRegistration(
+                    _relayIdentityId,
+                    ownerIdentityId,
+                    stagedKey,
+                    RegistrationModerationStatus.PendingApproval,
+                    _timeProvider.UtcNow);
+
+                await _pendingRegistrationRepo.SaveAsync(registration, context.CancellationToken);
+
+                return new RegisterMailboxResponse
+                {
+                    Success = true,
+                    RegistrationStatus = RegistrationStatusProto.RegistrationStatusPendingApproval
+                };
+            }
         }
 
         return await ProvisionMailboxAsync(request, account, registrationId, context);
@@ -1273,7 +1294,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     private ulong CurrentEpochMillis() => (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
-    private static byte[] BuildRegisterMailboxPopPayload(ReadOnlySpan<byte> ownerIdentityId16, uint deviceId, uint registrationId)
+    internal static byte[] BuildRegisterMailboxPopPayload(ReadOnlySpan<byte> ownerIdentityId16, uint deviceId, uint registrationId)
     {
         var payload = new byte[RegisterMailboxPopPrefix.Length + 16 + 4 + 4];
         RegisterMailboxPopPrefix.CopyTo(payload, 0);

@@ -41,9 +41,10 @@ public sealed class AuthenticatedRelayEndpointTests
     private sealed class StubPendingRegRepo : IPendingMailboxRegistrationRepository
     {
         public int PendingCount { get; set; }
+        public PendingMailboxRegistration? ByApplicant { get; set; }
         public List<PendingMailboxRegistration> Saved { get; } = new();
         public Task<PendingMailboxRegistration?> GetByApplicantIdentityIdAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
-            => Task.FromResult<PendingMailboxRegistration?>(null);
+            => Task.FromResult(ByApplicant);
         public Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<PendingMailboxRegistration>>(Array.Empty<PendingMailboxRegistration>());
         public Task<int> CountPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
@@ -111,6 +112,29 @@ public sealed class AuthenticatedRelayEndpointTests
 
     private static byte[] ValidSecret16() =>
         Enumerable.Range(0, 16).Select(i => (byte)(i * 31 + 7)).ToArray();
+
+    private static RegisterMailboxRequest ValidPopClaimRequest(PublicIdentityId ownerId, out IdentityKey identityKey)
+    {
+        var engine = new SignalCryptoEngine(new CryptographyOptions());
+        var (priv, pub) = engine.GenerateEphemeralKeyPair();
+        var ownerBytes = ownerId.ToByteArray();
+        const uint deviceId = 1;
+        const uint registrationId = 42;
+        var payload = AuthenticatedRelayEndpoint.BuildRegisterMailboxPopPayload(ownerBytes, deviceId, registrationId);
+        var signature = engine.SignEd25519(priv.Span, payload);
+        priv.Zeroize();
+        identityKey = IdentityKey.FromBytes(pub.Span.ToArray());
+        return new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(ownerBytes),
+            DeviceId = deviceId,
+            RegistrationId = registrationId,
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32()),
+            IdentityKey = ByteString.CopyFrom(pub.Span.ToArray()),
+            PopSignature = ByteString.CopyFrom(signature)
+        };
+    }
 
     private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null, StubPendingRegRepo? pendingRepo = null)
     {
@@ -181,15 +205,7 @@ public sealed class AuthenticatedRelayEndpointTests
     {
         var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.Closed);
         var sut = CreateSut(policy);
-        var request = new RegisterMailboxRequest
-        {
-            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
-            DeviceId = 1,
-            RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
-            DrainToken = ByteString.CopyFrom(ValidSecret32()),
-            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
-        };
+        var request = ValidPopClaimRequest(PublicIdentityId.New(), out _);
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
 
@@ -203,15 +219,7 @@ public sealed class AuthenticatedRelayEndpointTests
         var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired);
         var pendingRepo = new StubPendingRegRepo();
         var sut = CreateSut(policy, pendingRepo);
-        var request = new RegisterMailboxRequest
-        {
-            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
-            DeviceId = 1,
-            RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
-            DrainToken = ByteString.CopyFrom(ValidSecret32()),
-            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
-        };
+        var request = ValidPopClaimRequest(PublicIdentityId.New(), out _);
 
         var response = await sut.RegisterMailbox(request, new SimpleCallContext());
 
@@ -229,15 +237,7 @@ public sealed class AuthenticatedRelayEndpointTests
             maxPendingRegistrations: 5);
         var pendingRepo = new StubPendingRegRepo { PendingCount = 5 };
         var sut = CreateSut(policy, pendingRepo);
-        var request = new RegisterMailboxRequest
-        {
-            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
-            DeviceId = 1,
-            RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
-            DrainToken = ByteString.CopyFrom(ValidSecret32()),
-            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
-        };
+        var request = ValidPopClaimRequest(PublicIdentityId.New(), out _);
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
 
@@ -254,20 +254,58 @@ public sealed class AuthenticatedRelayEndpointTests
             maxPendingRegistrations: 5);
         var pendingRepo = new StubPendingRegRepo { PendingCount = 4 };
         var sut = CreateSut(policy, pendingRepo);
-        var request = new RegisterMailboxRequest
-        {
-            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
-            DeviceId = 1,
-            RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
-            DrainToken = ByteString.CopyFrom(ValidSecret32()),
-            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
-        };
+        var request = ValidPopClaimRequest(PublicIdentityId.New(), out _);
 
         var response = await sut.RegisterMailbox(request, new SimpleCallContext());
 
         response.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusPendingApproval);
         pendingRepo.Saved.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenApprovedButIdentityKeyDiffers_ThrowsPermissionDenied()
+    {
+        var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired);
+        var ownerId = PublicIdentityId.New();
+        var pendingRepo = new StubPendingRegRepo
+        {
+            ByApplicant = new PendingMailboxRegistration(
+                PublicIdentityId.New(), ownerId,
+                IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)(i + 100)).ToArray()),
+                RegistrationModerationStatus.Approved,
+                DateTimeOffset.UtcNow.AddMinutes(-1),
+                DateTimeOffset.UtcNow)
+        };
+        var sut = CreateSut(policy, pendingRepo);
+        // Valid PoP under a *different* IK than the one the approval was staged for.
+        var request = ValidPopClaimRequest(ownerId, out _);
+
+        Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
+
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.PermissionDenied);
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenApprovedAndIdentityKeyMatches_Provisions()
+    {
+        var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired);
+        var ownerId = PublicIdentityId.New();
+        var request = ValidPopClaimRequest(ownerId, out var identityKey);
+        var pendingRepo = new StubPendingRegRepo
+        {
+            ByApplicant = new PendingMailboxRegistration(
+                PublicIdentityId.New(), ownerId,
+                identityKey,
+                RegistrationModerationStatus.Approved,
+                DateTimeOffset.UtcNow.AddMinutes(-1),
+                DateTimeOffset.UtcNow)
+        };
+        var sut = CreateSut(policy, pendingRepo);
+
+        var response = await sut.RegisterMailbox(request, new SimpleCallContext());
+
+        response.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusApproved);
     }
 
     [Test]

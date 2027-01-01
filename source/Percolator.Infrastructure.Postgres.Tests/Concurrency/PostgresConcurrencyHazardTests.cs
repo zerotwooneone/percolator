@@ -23,6 +23,9 @@ using Percolator.Infrastructure.Postgres.Tests.TestSupport;
 [TestFixture]
 public sealed class PostgresConcurrencyHazardTests
 {
+    private static readonly IdentityKey TestKey =
+        IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
     [SetUp]
     public Task SetUp() => PostgresFixture.ResetAsync();
 
@@ -167,7 +170,7 @@ public sealed class PostgresConcurrencyHazardTests
         var applicant = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
 
         var gate = new Barrier(2);
         var t1 = Task.Run(async () =>

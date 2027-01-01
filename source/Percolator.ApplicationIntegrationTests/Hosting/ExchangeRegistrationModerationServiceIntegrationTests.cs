@@ -9,6 +9,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// §4.2 moderation round-trip over the real persistence providers: a staged
@@ -22,6 +23,9 @@ using Percolator.Domain.Identities;
 [TestFixture]
 public sealed class ExchangeRegistrationModerationServiceIntegrationTests
 {
+    private static readonly IdentityKey TestKey =
+        IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Approved)]
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Rejected)]
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Blocked)]
@@ -37,7 +41,7 @@ public sealed class ExchangeRegistrationModerationServiceIntegrationTests
         var staged = new PendingMailboxRegistration(
             relay.RelayIdentityId,
             applicantId,
-            RegistrationModerationStatus.PendingApproval,
+            TestKey, RegistrationModerationStatus.PendingApproval,
             new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
         await using var scope = relay.Services.CreateAsyncScope();

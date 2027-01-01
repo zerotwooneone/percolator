@@ -10,6 +10,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Postgres.Persistence.Entities;
 
 public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailboxRegistrationRepository
@@ -115,11 +116,13 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
         // §3.3). ON CONFLICT preserves the original requested_at_utc; only the
         // moderation outcome moves. The DO UPDATE latch stops a stale Pending-shaped
         // save resurrecting an already-decided row.
+        var applicantKey = registration.ApplicantIdentityKey.ToArray();
+
         await db.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO pending_mailbox_registrations
-                (relay_id, applicant_routing_token, status, requested_at_utc, decided_at_utc)
-            VALUES ({relayIdStr}, {identityBytes}, {(int)registration.Status},
+                (relay_id, applicant_routing_token, applicant_identity_key, status, requested_at_utc, decided_at_utc)
+            VALUES ({relayIdStr}, {identityBytes}, {applicantKey}, {(int)registration.Status},
                     {registration.RequestedAtUtc}, {registration.DecidedAtUtc})
             ON CONFLICT (relay_id, applicant_routing_token)
             DO UPDATE SET status = EXCLUDED.status, decided_at_utc = EXCLUDED.decided_at_utc
@@ -170,6 +173,7 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
         return new PendingMailboxRegistration(
             relayId,
             applicantId,
+            IdentityKey.FromBytes(entity.ApplicantIdentityKey),
             (RegistrationModerationStatus)entity.Status,
             entity.RequestedAtUtc,
             entity.DecidedAtUtc);

@@ -3,6 +3,7 @@ using System.IO;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Relay.Adapters.Cli;
 using Percolator.Relay.Domain;
 
@@ -11,6 +12,9 @@ namespace Percolator.Relay.Tests.Adapters.Cli;
 [TestFixture]
 public sealed class ConsoleModerationRendererTests
 {
+    private static readonly IdentityKey TestKey =
+        IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
     [Test]
     public void RenderPendingRegistrations_WritesPublicFieldsToStdout_AndNothingToStderr()
     {
@@ -21,7 +25,7 @@ public sealed class ConsoleModerationRendererTests
         var registration = new PendingMailboxRegistration(
             relayId,
             applicant,
-            RegistrationModerationStatus.PendingApproval,
+            TestKey, RegistrationModerationStatus.PendingApproval,
             new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero));
         var renderer = new ConsoleModerationRenderer(stdout, stderr);
 

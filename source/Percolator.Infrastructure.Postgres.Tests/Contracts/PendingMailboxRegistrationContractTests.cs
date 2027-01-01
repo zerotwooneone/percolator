@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Postgres.Tests.TestSupport;
 
 /// <summary>
@@ -13,6 +14,9 @@ using Percolator.Infrastructure.Postgres.Tests.TestSupport;
 /// </summary>
 public abstract class PendingMailboxRegistrationRepositoryContractTests
 {
+    private static readonly IdentityKey TestKey =
+        IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
     protected abstract Task<IPendingMailboxRegistrationRepository> CreateRepositoryAsync();
     protected abstract Task ResetAsync();
 
@@ -28,12 +32,13 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var requested = DateTimeOffset.UtcNow;
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, requested));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, requested));
 
         var loaded = await repo.GetByApplicantIdentityIdAsync(applicant);
         loaded.Should().NotBeNull();
         loaded!.Status.Should().Be(RegistrationModerationStatus.PendingApproval);
         loaded.RelayIdentityId.Should().Be(relayId);
+        loaded.ApplicantIdentityKey.ToArray().Should().Equal(TestKey.ToArray());
     }
 
     [Test]
@@ -44,7 +49,7 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var applicant = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
 
         await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Approved);
 
@@ -61,11 +66,11 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var requested = DateTimeOffset.UtcNow;
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, requested));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, requested));
         await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Approved);
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, requested));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, requested));
 
         var loaded = await repo.GetByApplicantIdentityIdAsync(applicant);
         loaded!.Status.Should().Be(RegistrationModerationStatus.Approved);
@@ -79,7 +84,7 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var applicant = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, applicant, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
         await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Approved);
 
         await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Rejected);
@@ -96,11 +101,11 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var otherRelay = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.Approved, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.Approved, DateTimeOffset.UtcNow));
         await repo.SaveAsync(new PendingMailboxRegistration(
-            otherRelay, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            otherRelay, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
 
         var pending = await repo.GetPendingByRelayIdAsync(relayId);
         pending.Should().HaveCount(1);
@@ -114,13 +119,13 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var otherRelay = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.Blocked, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.Blocked, DateTimeOffset.UtcNow));
         await repo.SaveAsync(new PendingMailboxRegistration(
-            otherRelay, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            otherRelay, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
 
         var count = await repo.CountPendingByRelayIdAsync(relayId);
         count.Should().Be(2);
@@ -143,12 +148,12 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var staleApproved = PublicIdentityId.New();
         var otherRelayStale = PublicIdentityId.New();
 
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, stalePending, RegistrationModerationStatus.PendingApproval, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, freshPending, RegistrationModerationStatus.PendingApproval, fresh));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleRejected, RegistrationModerationStatus.Rejected, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleBlocked, RegistrationModerationStatus.Blocked, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleApproved, RegistrationModerationStatus.Approved, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(otherRelay, otherRelayStale, RegistrationModerationStatus.PendingApproval, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, stalePending, TestKey, RegistrationModerationStatus.PendingApproval, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, freshPending, TestKey, RegistrationModerationStatus.PendingApproval, fresh));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleRejected, TestKey, RegistrationModerationStatus.Rejected, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleBlocked, TestKey, RegistrationModerationStatus.Blocked, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleApproved, TestKey, RegistrationModerationStatus.Approved, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(otherRelay, otherRelayStale, TestKey, RegistrationModerationStatus.PendingApproval, stale));
 
         var purged = await repo.PruneStalePendingRegistrationsAsync(relayId, cutoff);
 
@@ -168,10 +173,34 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var relayId = PublicIdentityId.New();
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
 
         var purged = await repo.PruneStalePendingRegistrationsAsync(relayId, DateTimeOffset.UtcNow.AddDays(-7));
         purged.Should().Be(0);
+    }
+
+    [Test]
+    public async Task DeleteByApplicant_RemovesAllRowsForThatApplicantOnly()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+        var otherRelay = PublicIdentityId.New();
+        var applicant = PublicIdentityId.New();
+        var otherApplicant = PublicIdentityId.New();
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, applicant, TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            otherRelay, applicant, TestKey, RegistrationModerationStatus.Approved, DateTimeOffset.UtcNow));
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, otherApplicant, TestKey, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+
+        await repo.DeleteByApplicantAsync(applicant);
+
+        (await repo.GetByApplicantIdentityIdAsync(applicant)).Should().BeNull(
+            "account deletion must clear the applicant's moderation rows on every relay");
+        (await repo.GetByApplicantIdentityIdAsync(otherApplicant)).Should().NotBeNull(
+            "unrelated applicants are untouched");
     }
 }
 

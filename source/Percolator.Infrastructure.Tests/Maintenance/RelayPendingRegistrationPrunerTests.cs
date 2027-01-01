@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Maintenance;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
@@ -17,6 +18,9 @@ using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 [TestFixture]
 public sealed class RelayPendingRegistrationPrunerTests
 {
+    private static readonly IdentityKey TestKey =
+        IdentityKey.FromBytes(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+
     [Test]
     public async Task SweepAsync_PurgesOnlyStalePendingRows()
     {
@@ -40,11 +44,11 @@ public sealed class RelayPendingRegistrationPrunerTests
         var otherRelayStale = PublicIdentityId.New();
         var stale = t0.AddDays(-30);
 
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, stalePending, RegistrationModerationStatus.PendingApproval, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, freshPending, RegistrationModerationStatus.PendingApproval, t0));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleRejected, RegistrationModerationStatus.Rejected, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleBlocked, RegistrationModerationStatus.Blocked, stale));
-        await repo.SaveAsync(new PendingMailboxRegistration(PublicIdentityId.New(), otherRelayStale, RegistrationModerationStatus.PendingApproval, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, stalePending, TestKey, RegistrationModerationStatus.PendingApproval, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, freshPending, TestKey, RegistrationModerationStatus.PendingApproval, t0));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleRejected, TestKey, RegistrationModerationStatus.Rejected, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleBlocked, TestKey, RegistrationModerationStatus.Blocked, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(PublicIdentityId.New(), otherRelayStale, TestKey, RegistrationModerationStatus.PendingApproval, stale));
 
         int purged = await pruner.SweepAsync();
 
@@ -78,7 +82,7 @@ public sealed class RelayPendingRegistrationPrunerTests
             pendingTtl: TimeSpan.FromDays(7));
 
         await repo.SaveAsync(new PendingMailboxRegistration(
-            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, t0.AddDays(-3)));
+            relayId, PublicIdentityId.New(), TestKey, RegistrationModerationStatus.PendingApproval, t0.AddDays(-3)));
 
         int purged = await pruner.SweepAsync();
 

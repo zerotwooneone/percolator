@@ -367,6 +367,7 @@ public class PercolatorDbContext : DbContext
             entity.ToTable("pending_mailbox_registrations");
             entity.HasKey(e => new { e.RelayId, e.ApplicantRoutingToken });
             entity.Property(e => e.ApplicantRoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.ApplicantIdentityKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         modelBuilder.Entity<LocalRelayAssociationEntity>(entity =>
         {

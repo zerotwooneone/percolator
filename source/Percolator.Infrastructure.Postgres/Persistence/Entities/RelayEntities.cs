@@ -43,6 +43,7 @@ public sealed class PendingMailboxRegistrationEntity
 {
     public string RelayId { get; set; } = string.Empty;
     public byte[] ApplicantRoutingToken { get; set; } = Array.Empty<byte>();
+    public byte[] ApplicantIdentityKey { get; set; } = Array.Empty<byte>(); // 32 bytes
     public int Status { get; set; }
     public DateTimeOffset RequestedAtUtc { get; set; }
     public DateTimeOffset? DecidedAtUtc { get; set; }

@@ -10,6 +10,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 
@@ -104,6 +105,7 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
             {
                 RelayId = relayIdStr,
                 ApplicantRoutingToken = identityBytes,
+                ApplicantIdentityKey = registration.ApplicantIdentityKey.ToArray(),
                 Status = (int)registration.Status,
                 RequestedAtUtc = registration.RequestedAtUtc,
                 DecidedAtUtc = registration.DecidedAtUtc
@@ -188,6 +190,7 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
         return new PendingMailboxRegistration(
             relayId,
             applicantId,
+            IdentityKey.FromBytes(entity.ApplicantIdentityKey),
             (RegistrationModerationStatus)entity.Status,
             entity.RequestedAtUtc,
             entity.DecidedAtUtc);

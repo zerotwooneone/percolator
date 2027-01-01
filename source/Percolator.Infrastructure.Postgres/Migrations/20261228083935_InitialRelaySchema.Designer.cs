@@ -9,487 +9,504 @@ using Percolator.Infrastructure.Postgres.Persistence;
 
 #nullable disable
 
-namespace Percolator.Infrastructure.Postgres.Migrations
+namespace Percolator.Infrastructure.Postgres.Migrations;
+
+[DbContext(typeof(PercolatorRelayDbContext))]
+[Migration("20261228083935_InitialRelaySchema")]
+partial class InitialRelaySchema
 {
-    [DbContext(typeof(PercolatorRelayDbContext))]
-    [Migration("20261228083935_InitialRelaySchema")]
-    partial class InitialRelaySchema
+    /// <inheritdoc />
+    protected override void BuildTargetModel(ModelBuilder modelBuilder)
     {
-        /// <inheritdoc />
-        protected override void BuildTargetModel(ModelBuilder modelBuilder)
-        {
 #pragma warning disable 612, 618
-            modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
-                .HasAnnotation("Relational:MaxIdentifierLength", 63);
+        modelBuilder
+            .HasAnnotation("ProductVersion", "11.0.1")
+            .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
-            NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+        NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.LocalRelayAssociationEntity", b =>
-                {
-                    b.Property<string>("RelayId")
-                        .HasColumnType("text")
-                        .HasColumnName("relay_id");
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.LocalRelayAssociationEntity", b =>
+            {
+                b.Property<string>("RelayId")
+                    .HasColumnType("text")
+                    .HasColumnName("relay_id");
 
-                    b.Property<byte[]>("AuthorizedRoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("authorized_routing_token");
+                b.Property<byte[]>("AuthorizedRoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("authorized_routing_token");
 
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("created_at_utc");
+                b.Property<DateTimeOffset>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at_utc");
 
-                    b.HasKey("RelayId", "AuthorizedRoutingToken");
-
-                    b.ToTable("local_relay_associations", (string)null);
-                });
+                b.HasKey("RelayId", "AuthorizedRoutingToken");
+
+                b.ToTable("local_relay_associations");
+            });
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.PendingMailboxRegistrationEntity", b =>
-                {
-                    b.Property<string>("RelayId")
-                        .HasColumnType("text")
-                        .HasColumnName("relay_id");
-
-                    b.Property<byte[]>("ApplicantRoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("applicant_routing_token");
-
-                    b.Property<DateTimeOffset?>("DecidedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("decided_at_utc");
-
-                    b.Property<DateTimeOffset>("RequestedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("requested_at_utc");
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.PendingMailboxRegistrationEntity", b =>
+            {
+                b.Property<string>("RelayId")
+                    .HasColumnType("text")
+                    .HasColumnName("relay_id");
+
+                b.Property<byte[]>("ApplicantRoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("applicant_routing_token");
+
+                b.Property<byte[]>("ApplicantIdentityKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("applicant_identity_key");
+
+                b.Property<DateTimeOffset?>("DecidedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("decided_at_utc");
+
+                b.Property<DateTimeOffset>("RequestedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("requested_at_utc");
+
+                b.Property<int>("Status")
+                    .HasColumnType("integer")
+                    .HasColumnName("status");
+
+                b.HasKey("RelayId", "ApplicantRoutingToken");
+
+                b.ToTable("pending_mailbox_registrations");
+            });
 
-                    b.Property<int>("Status")
-                        .HasColumnType("integer")
-                        .HasColumnName("status");
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayAciIdentityKeyPinEntity", b =>
+            {
+                b.Property<byte[]>("Aci")
+                    .HasColumnType("bytea")
+                    .HasColumnName("aci");
+
+                b.Property<byte[]>("IdentityKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("identity_key");
+
+                b.Property<DateTimeOffset>("PinnedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("pinned_at_utc");
+
+                b.HasKey("Aci");
+
+                b.ToTable("relay_aci_identity_key_pins");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerActiveMemberEntity", b =>
+            {
+                b.Property<Guid>("ChannelId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("channel_id");
+
+                b.Property<byte[]>("UuidCiphertext")
+                    .HasColumnType("bytea")
+                    .HasColumnName("uuid_ciphertext");
 
-                    b.HasKey("RelayId", "ApplicantRoutingToken");
+                b.Property<byte[]>("EncryptedProfileCredential")
+                    .HasColumnType("bytea")
+                    .HasColumnName("encrypted_profile_credential");
+
+                b.Property<long>("JoinedAtEpoch")
+                    .HasColumnType("bigint")
+                    .HasColumnName("joined_at_epoch");
+
+                b.Property<DateTimeOffset>("JoinedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("joined_at_utc");
+
+                b.Property<int>("Role")
+                    .HasColumnType("integer")
+                    .HasColumnName("role");
+
+                b.HasKey("ChannelId", "UuidCiphertext");
 
-                    b.ToTable("pending_mailbox_registrations", (string)null);
-                });
+                b.ToTable("relay_ledger_active_members");
+            });
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayAciIdentityKeyPinEntity", b =>
-                {
-                    b.Property<byte[]>("Aci")
-                        .HasColumnType("bytea")
-                        .HasColumnName("aci");
-
-                    b.Property<byte[]>("IdentityKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("identity_key");
-
-                    b.Property<DateTimeOffset>("PinnedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("pinned_at_utc");
-
-                    b.HasKey("Aci");
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", b =>
+            {
+                b.Property<Guid>("ChannelId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasColumnName("channel_id");
+
+                b.Property<long>("CurrentEpoch")
+                    .HasColumnType("bigint")
+                    .HasColumnName("current_epoch");
+
+                b.Property<byte[]>("EncryptedAvatar")
+                    .HasColumnType("bytea")
+                    .HasColumnName("encrypted_avatar");
+
+                b.Property<byte[]>("EncryptedDescription")
+                    .HasColumnType("bytea")
+                    .HasColumnName("encrypted_description");
+
+                b.Property<byte[]>("EncryptedDisappearingTimer")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("encrypted_disappearing_timer");
+
+                b.Property<byte[]>("EncryptedTitle")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("encrypted_title");
+
+                b.Property<Guid>("RelayIdentityId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("relay_identity_id");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("updated_at_utc");
 
-                    b.ToTable("relay_aci_identity_key_pins", (string)null);
-                });
+                b.Property<byte[]>("ZkPublicParams")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("zk_public_params");
+
+                b.HasKey("ChannelId");
+
+                b.HasIndex("RelayIdentityId")
+                    .HasDatabaseName("ix_relay_ledger_relay");
+
+                b.ToTable("relay_ledger_epochs");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerPendingMemberEntity", b =>
+            {
+                b.Property<Guid>("ChannelId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("channel_id");
+
+                b.Property<byte[]>("UuidCiphertext")
+                    .HasColumnType("bytea")
+                    .HasColumnName("uuid_ciphertext");
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerActiveMemberEntity", b =>
-                {
-                    b.Property<Guid>("ChannelId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("channel_id");
-
-                    b.Property<byte[]>("UuidCiphertext")
-                        .HasColumnType("bytea")
-                        .HasColumnName("uuid_ciphertext");
-
-                    b.Property<byte[]>("EncryptedProfileCredential")
-                        .HasColumnType("bytea")
-                        .HasColumnName("encrypted_profile_credential");
-
-                    b.Property<long>("JoinedAtEpoch")
-                        .HasColumnType("bigint")
-                        .HasColumnName("joined_at_epoch");
-
-                    b.Property<DateTimeOffset>("JoinedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("joined_at_utc");
+                b.Property<byte[]>("AddedByCiphertext")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("added_by_ciphertext");
 
-                    b.Property<int>("Role")
-                        .HasColumnType("integer")
-                        .HasColumnName("role");
-
-                    b.HasKey("ChannelId", "UuidCiphertext");
+                b.Property<DateTimeOffset>("InvitedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("invited_at_utc");
 
-                    b.ToTable("relay_ledger_active_members", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", b =>
-                {
-                    b.Property<Guid>("ChannelId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid")
-                        .HasColumnName("channel_id");
-
-                    b.Property<long>("CurrentEpoch")
-                        .HasColumnType("bigint")
-                        .HasColumnName("current_epoch");
-
-                    b.Property<byte[]>("EncryptedDisappearingTimer")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("encrypted_disappearing_timer");
-
-                    b.Property<byte[]>("EncryptedTitle")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("encrypted_title");
-
-                    b.Property<Guid>("RelayIdentityId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("relay_identity_id");
-
-                    b.Property<DateTimeOffset>("UpdatedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at_utc");
-
-                    b.Property<byte[]>("ZkPublicParams")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("zk_public_params");
-
-                    b.HasKey("ChannelId");
-
-                    b.HasIndex("RelayIdentityId")
-                        .HasDatabaseName("ix_relay_ledger_relay");
-
-                    b.ToTable("relay_ledger_epochs", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerPendingMemberEntity", b =>
-                {
-                    b.Property<Guid>("ChannelId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("channel_id");
-
-                    b.Property<byte[]>("UuidCiphertext")
-                        .HasColumnType("bytea")
-                        .HasColumnName("uuid_ciphertext");
-
-                    b.Property<byte[]>("AddedByCiphertext")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("added_by_ciphertext");
-
-                    b.Property<DateTimeOffset>("InvitedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("invited_at_utc");
-
-                    b.Property<int>("Role")
-                        .HasColumnType("integer")
-                        .HasColumnName("role");
-
-                    b.HasKey("ChannelId", "UuidCiphertext");
-
-                    b.ToTable("relay_ledger_pending_members", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxAuthorizedTokenEntity", b =>
-                {
-                    b.Property<byte[]>("RoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("routing_token");
-
-                    b.Property<int>("Ordinal")
-                        .HasColumnType("integer")
-                        .HasColumnName("ordinal");
-
-                    b.Property<byte[]>("DeliveryToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("delivery_token");
-
-                    b.HasKey("RoutingToken", "Ordinal");
-
-                    b.ToTable("relay_mailbox_authorized_tokens", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", b =>
-                {
-                    b.Property<byte[]>("RoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("routing_token");
-
-                    b.Property<byte[]>("DeliveryToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("delivery_token");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<byte[]>("DrainToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("drain_token");
-
-                    b.Property<Guid>("OwnerIdentityId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("owner_identity_id");
-
-                    b.Property<long>("RegistrationId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("registration_id");
-
-                    b.HasKey("RoutingToken");
-
-                    b.HasIndex("OwnerIdentityId", "DeviceId");
-
-                    b.ToTable("relay_mailbox_capabilities", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayOneTimePreKeyEntity", b =>
-                {
-                    b.Property<byte[]>("OwnerRoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("owner_routing_token");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<long>("PreKeyId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("pre_key_id");
-
-                    b.Property<byte[]>("PublicKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("public_key");
-
-                    b.HasKey("OwnerRoutingToken", "DeviceId", "PreKeyId");
-
-                    b.ToTable("relay_onetime_prekeys", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayPqOneTimePreKeyEntity", b =>
-                {
-                    b.Property<byte[]>("OwnerRoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("owner_routing_token");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<long>("PreKeyId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("pre_key_id");
-
-                    b.Property<byte[]>("PublicKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("public_key");
-
-                    b.Property<byte[]>("Signature")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("signature");
-
-                    b.HasKey("OwnerRoutingToken", "DeviceId", "PreKeyId");
-
-                    b.ToTable("relay_pq_onetime_prekeys", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayPreKeyEntity", b =>
-                {
-                    b.Property<byte[]>("RoutingToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("routing_token");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<byte[]>("IdentityKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("identity_key");
-
-                    b.Property<long>("PqLastResortKeyId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("pq_last_resort_key_id");
-
-                    b.Property<byte[]>("PqLastResortPublicKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("pq_last_resort_public_key");
-
-                    b.Property<byte[]>("PqLastResortSignature")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("pq_last_resort_signature");
-
-                    b.Property<long>("RegistrationId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("registration_id");
-
-                    b.Property<byte[]>("SignedPreKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("signed_pre_key");
-
-                    b.Property<long>("SignedPreKeyId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("signed_pre_key_id");
-
-                    b.Property<byte[]>("SignedPreKeySignature")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("signed_pre_key_signature");
-
-                    b.Property<DateTimeOffset>("UpdatedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at_utc");
-
-                    b.HasKey("RoutingToken", "DeviceId");
-
-                    b.HasIndex("IdentityKey")
-                        .HasDatabaseName("ix_relay_prekeys_identity_key");
+                b.Property<int>("Role")
+                    .HasColumnType("integer")
+                    .HasColumnName("role");
 
-                    b.HasIndex("UpdatedAtUtc")
-                        .HasDatabaseName("ix_relay_prekeys_updated");
-
-                    b.ToTable("relay_prekeys", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayProfileSlotEntity", b =>
-                {
-                    b.Property<byte[]>("BlindedLocator")
-                        .HasColumnType("bytea")
-                        .HasColumnName("blinded_locator");
-
-                    b.Property<byte[]>("Ciphertext")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("ciphertext");
-
-                    b.Property<DateTimeOffset>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("expires_at_utc");
-
-                    b.Property<byte[]>("Nonce")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("nonce");
-
-                    b.Property<long>("Revision")
-                        .HasColumnType("bigint")
-                        .HasColumnName("revision");
-
-                    b.Property<byte[]>("WriteTokenHash")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("write_token_hash");
-
-                    b.HasKey("BlindedLocator");
-
-                    b.HasIndex("ExpiresAtUtc")
-                        .HasDatabaseName("ix_relay_profile_expiry");
-
-                    b.ToTable("relay_profile_slots", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayQueuedEnvelopeEntity", b =>
-                {
-                    b.Property<string>("QueueId")
-                        .HasColumnType("text")
-                        .HasColumnName("queue_id");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<DateTimeOffset>("EnqueuedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("enqueued_at_utc");
-
-                    b.Property<byte[]>("EnvelopePayload")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("envelope_payload");
-
-                    b.Property<long>("EnvelopeType")
-                        .HasColumnType("bigint")
-                        .HasColumnName("envelope_type");
-
-                    b.Property<DateTimeOffset>("ExpiresAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("expires_at_utc");
-
-                    b.Property<long>("Ordinal")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint")
-                        .HasColumnName("ordinal");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Ordinal"));
-
-                    b.Property<Guid>("OwnerIdentityId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("owner_identity_id");
-
-                    b.Property<byte[]>("RoutingToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("routing_token");
-
-                    b.HasKey("QueueId");
-
-                    b.HasIndex("ExpiresAtUtc");
-
-                    b.HasIndex("OwnerIdentityId", "DeviceId");
-
-                    b.HasIndex("RoutingToken", "Ordinal")
-                        .IsUnique();
-
-                    b.ToTable("relay_queued_envelopes", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerActiveMemberEntity", b =>
-                {
-                    b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ChannelId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerPendingMemberEntity", b =>
-                {
-                    b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ChannelId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxAuthorizedTokenEntity", b =>
-                {
-                    b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", null)
-                        .WithMany()
-                        .HasForeignKey("RoutingToken")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayQueuedEnvelopeEntity", b =>
-                {
-                    b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", null)
-                        .WithMany()
-                        .HasForeignKey("RoutingToken")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
+                b.HasKey("ChannelId", "UuidCiphertext");
+
+                b.ToTable("relay_ledger_pending_members");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxAuthorizedTokenEntity", b =>
+            {
+                b.Property<byte[]>("RoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("routing_token");
+
+                b.Property<int>("Ordinal")
+                    .HasColumnType("integer")
+                    .HasColumnName("ordinal");
+
+                b.Property<byte[]>("DeliveryToken")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("delivery_token");
+
+                b.HasKey("RoutingToken", "Ordinal");
+
+                b.ToTable("relay_mailbox_authorized_tokens");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", b =>
+            {
+                b.Property<byte[]>("RoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("routing_token");
+
+                b.Property<byte[]>("DeliveryToken")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("delivery_token");
+
+                b.Property<long>("DeviceId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("device_id");
+
+                b.Property<byte[]>("DrainToken")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("drain_token");
+
+                b.Property<byte[]>("IdentityKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("identity_key");
+
+                b.Property<Guid>("OwnerIdentityId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("owner_identity_id");
+
+                b.Property<long>("RegistrationId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("registration_id");
+
+                b.HasKey("RoutingToken");
+
+                b.HasIndex("OwnerIdentityId", "DeviceId");
+
+                b.ToTable("relay_mailbox_capabilities");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayOneTimePreKeyEntity", b =>
+            {
+                b.Property<byte[]>("OwnerRoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("owner_routing_token");
+
+                b.Property<long>("DeviceId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("device_id");
+
+                b.Property<long>("PreKeyId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("pre_key_id");
+
+                b.Property<byte[]>("PublicKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("public_key");
+
+                b.HasKey("OwnerRoutingToken", "DeviceId", "PreKeyId");
+
+                b.ToTable("relay_onetime_prekeys");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayPqOneTimePreKeyEntity", b =>
+            {
+                b.Property<byte[]>("OwnerRoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("owner_routing_token");
+
+                b.Property<long>("DeviceId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("device_id");
+
+                b.Property<long>("PreKeyId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("pre_key_id");
+
+                b.Property<byte[]>("PublicKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("public_key");
+
+                b.Property<byte[]>("Signature")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("signature");
+
+                b.HasKey("OwnerRoutingToken", "DeviceId", "PreKeyId");
+
+                b.ToTable("relay_pq_onetime_prekeys");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayPreKeyEntity", b =>
+            {
+                b.Property<byte[]>("RoutingToken")
+                    .HasColumnType("bytea")
+                    .HasColumnName("routing_token");
+
+                b.Property<long>("DeviceId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("device_id");
+
+                b.Property<byte[]>("IdentityKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("identity_key");
+
+                b.Property<long>("PqLastResortKeyId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("pq_last_resort_key_id");
+
+                b.Property<byte[]>("PqLastResortPublicKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("pq_last_resort_public_key");
+
+                b.Property<byte[]>("PqLastResortSignature")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("pq_last_resort_signature");
+
+                b.Property<long>("RegistrationId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("registration_id");
+
+                b.Property<byte[]>("SignedPreKey")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("signed_pre_key");
+
+                b.Property<long>("SignedPreKeyId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("signed_pre_key_id");
+
+                b.Property<byte[]>("SignedPreKeySignature")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("signed_pre_key_signature");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("updated_at_utc");
+
+                b.HasKey("RoutingToken", "DeviceId");
+
+                b.HasIndex("IdentityKey")
+                    .HasDatabaseName("ix_relay_prekeys_identity_key");
+
+                b.HasIndex("UpdatedAtUtc")
+                    .HasDatabaseName("ix_relay_prekeys_updated");
+
+                b.ToTable("relay_prekeys");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayProfileSlotEntity", b =>
+            {
+                b.Property<byte[]>("BlindedLocator")
+                    .HasColumnType("bytea")
+                    .HasColumnName("blinded_locator");
+
+                b.Property<byte[]>("Ciphertext")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("ciphertext");
+
+                b.Property<DateTimeOffset>("ExpiresAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("expires_at_utc");
+
+                b.Property<byte[]>("Nonce")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("nonce");
+
+                b.Property<long>("Revision")
+                    .HasColumnType("bigint")
+                    .HasColumnName("revision");
+
+                b.Property<byte[]>("WriteTokenHash")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("write_token_hash");
+
+                b.HasKey("BlindedLocator");
+
+                b.HasIndex("ExpiresAtUtc")
+                    .HasDatabaseName("ix_relay_profile_expiry");
+
+                b.ToTable("relay_profile_slots");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayQueuedEnvelopeEntity", b =>
+            {
+                b.Property<string>("QueueId")
+                    .HasColumnType("text")
+                    .HasColumnName("queue_id");
+
+                b.Property<long>("DeviceId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("device_id");
+
+                b.Property<DateTimeOffset>("EnqueuedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("enqueued_at_utc");
+
+                b.Property<byte[]>("EnvelopePayload")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("envelope_payload");
+
+                b.Property<long>("EnvelopeType")
+                    .HasColumnType("bigint")
+                    .HasColumnName("envelope_type");
+
+                b.Property<DateTimeOffset>("ExpiresAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("expires_at_utc");
+
+                var ordinal = b.Property<long>("Ordinal")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint")
+                    .HasColumnName("ordinal");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(ordinal);
+
+                b.Property<Guid>("OwnerIdentityId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("owner_identity_id");
+
+                b.Property<byte[]>("RoutingToken")
+                    .IsRequired()
+                    .HasColumnType("bytea")
+                    .HasColumnName("routing_token");
+
+                b.HasKey("QueueId");
+
+                b.HasIndex("ExpiresAtUtc");
+
+                b.HasIndex("OwnerIdentityId", "DeviceId");
+
+                b.HasIndex("RoutingToken", "Ordinal")
+                    .IsUnique();
+
+                b.ToTable("relay_queued_envelopes");
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerActiveMemberEntity", b =>
+            {
+                b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", null)
+                    .WithMany()
+                    .HasForeignKey("ChannelId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerPendingMemberEntity", b =>
+            {
+                b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", null)
+                    .WithMany()
+                    .HasForeignKey("ChannelId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxAuthorizedTokenEntity", b =>
+            {
+                b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", null)
+                    .WithMany()
+                    .HasForeignKey("RoutingToken")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayQueuedEnvelopeEntity", b =>
+            {
+                b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", null)
+                    .WithMany()
+                    .HasForeignKey("RoutingToken")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
 #pragma warning restore 612, 618
-        }
     }
 }
