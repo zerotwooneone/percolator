@@ -32,14 +32,15 @@ All paths below are relative to `source/`. Run commands from the worktree root
 
 | File | Change |
 | :--- | :--- |
-| `Percolator.ApplicationIntegrationTests/Harness/TestPersonaNode.cs` | Add `ForgetPeerAsync`, `BlockPeerAsync`, `RejectContactRequestAsync`, `GetPeerContactAsync`, `GetDirectChannelStatusAsync`, `AssertPeerForgottenAsync`, `WaitForContactStateAsync` |
+| `Percolator.ApplicationIntegrationTests/Harness/TestPersonaNode.cs` | Add `ForgetPeerAsync`, `BlockPeerAsync`, `RejectContactRequestAsync`, `GetPeerContactAsync`, `GetDirectChannelStatusAsync`, `GetPeerRoutingCapabilityAsync`, `GetRatchetSessionRecordAsync`, `GetPendingHandshakeCountAsync`, `AssertPeerForgottenAsync`, `WaitForContactStateAsync` |
 | `Percolator.ApplicationIntegrationTests/Scenarios/PeerForgetAndRehandshakeIntegrationTests.cs` | **New file** — one long lifecycle test (6 phases), `[TestCase(Sqlite)]`/`[TestCase(Postgres)]` |
 | `Percolator.Application/Handshake/HandshakeResponder.cs` | IMP-2a share-back + `InvitationProvenance` param; IMP-2c `Rejected` quarantine |
 | `Percolator.Application.Tests/TestDoubles/FakeInitialHandshakePayloadProvider.cs` | **New file** — fake for `IInitialHandshakePayloadProvider` |
-| `Percolator.Application.Tests/Handshake/HandshakeServiceTests.cs` | Inject new ctor deps; 5 new tests; 1 assert added to existing co-member test |
+| `Percolator.Application.Tests/Handshake/HandshakeServiceTests.cs` | Inject new ctor deps; 6 new tests; 1 assert added to existing co-member test |
+| `Percolator.Application.Tests/Ingress/AppHostPipelineTests.cs` | Update `new HandshakeResponder(...)` ctor call (:111-128) — append `_payloadSender`, `new FakeInitialHandshakePayloadProvider()`, `NullLogger<HandshakeResponder>.Instance`. No `SentPayloads` asserts exist there today; fresh-initiation scenarios in this suite will now also emit a share-back — verify no test counts payloads |
 | `Percolator.Application/Design.md` | Append decision entry `DEC-REHANDSHAKE-SHARE-BACK` (item 6) |
 
-No DI changes: `AddScoped<IHandshakeResponder, HandshakeResponder>` (`ApplicationServiceCollectionExtensions.cs:37`) auto-resolves; `IPayloadSender` → `OutboundEgressPipeline` (`InfrastructureServiceCollectionExtensions.cs:127`); `IInitialHandshakePayloadProvider` already injected by `InboundConnectionWorkflow`; `ILogger<T>` via logging.
+No DI changes: `AddScoped<IHandshakeResponder, HandshakeResponder>` (`ApplicationServiceCollectionExtensions.cs:37`) auto-resolves; `IPairwisePayloadSender` → `PairwisePayloadSender` (`InfrastructureServiceCollectionExtensions.cs:126`, `ApplicationServiceCollectionExtensions.cs:40`) — the narrow port for `RelayedOneToOne` sends, so the responder doesn't pull in the group-aware `OutboundEgressPipeline` (`IPayloadSender`); `IInitialHandshakePayloadProvider` already injected by `InboundConnectionWorkflow`; `ILogger<T>` via logging.
 
 ---
 
@@ -47,8 +48,8 @@ No DI changes: `AddScoped<IHandshakeResponder, HandshakeResponder>` (`Applicatio
 
 ### IMP-1a — `Harness/TestPersonaNode.cs`: helpers
 
-Add usings (top of file): `using FluentAssertions;`, `using Percolator.PluginSdk.Profiles;`.
-(`Percolator.Application.Connections` — `IPeerDeletionWorkflow`; `Percolator.Application.Profiles` — `IContactRequestCoordinator`; `Percolator.Application.Ports` — `IRatchetSessionRepository`, `IPeerDeviceRegistrationStore`, `IPeerIdentityKeyPinStore`; `Percolator.Domain.Channels.Ports` — `IChannelRepository`; `Percolator.Domain.Identities.Ports` — `IPeerContactRepository` are already imported.)
+Add usings (top of file): `using FluentAssertions;`, `using Percolator.PluginSdk.Profiles;`, `using Percolator.Domain.Security.Model;` (for `DirectRatchetSessionRecord`).
+(`Percolator.Application.Connections` — `IPeerDeletionWorkflow`, `IInboundConnectionWorkflow`; `Percolator.Application.Ports` — `IRatchetSessionRepository`, `IPendingHandshakeRepository`, `IPeerDeviceRegistrationStore`, `IPeerIdentityKeyPinStore`; `Percolator.Domain.Channels.Ports` — `IChannelRepository`; `Percolator.Domain.Identities.Ports` — `IPeerContactRepository` are already imported.)
 
 Add these methods (place near `ApproveContactAsync` ~:417):
 
@@ -75,14 +76,21 @@ public async Task BlockPeerAsync(PublicIdentityId peerId)
     }
 }
 
+// Route through IInboundConnectionWorkflow (same port ApproveContactAsync uses):
+// the workflow deletes quarantined pending-handshake envelopes before rejecting —
+// calling IContactRequestCoordinator directly would leak the stale envelope, and a
+// later approval's CompletePendingHandshakeAsync would then iterate both the stale
+// rejected envelope and the new one.
 public async Task RejectContactRequestAsync(PublicIdentityId peerId, bool block = false)
 {
     using var scope = Services.CreateScope();
-    var coordinator = scope.ServiceProvider.GetRequiredService<IContactRequestCoordinator>();
-    var result = await coordinator.RejectRequestAsync(IdentityId, peerId, block).ConfigureAwait(false);
+    var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
+    var result = block
+        ? await workflow.BlockRequestAsync(IdentityId, peerId).ConfigureAwait(false)
+        : await workflow.RejectRequestAsync(IdentityId, peerId).ConfigureAwait(false);
     if (result.IsFailure)
     {
-        throw new InvalidOperationException($"RejectRequestAsync failed: {result.Error.Code} {result.Error.Description}");
+        throw new InvalidOperationException($"{(block ? "Block" : "Reject")}RequestAsync failed: {result.Error.Code} {result.Error.Description}");
     }
 }
 
@@ -95,9 +103,31 @@ public async Task<PeerContact?> GetPeerContactAsync(PublicIdentityId peerId)
 
 public async Task<DirectChannelStatus?> GetDirectChannelStatusAsync(ChannelId channelId)
 {
-    var channelRepo = Services.GetRequiredService<IChannelRepository>();
+    using var scope = Services.CreateScope();
+    var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
     var channel = await channelRepo.GetDirectByIdAsync(channelId).ConfigureAwait(false);
     return channel?.Status;
+}
+
+public async Task<PeerMailboxRoutingCapability?> GetPeerRoutingCapabilityAsync(PublicIdentityId peerId)
+{
+    using var scope = Services.CreateScope();
+    var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+    return await routingRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false);
+}
+
+public async Task<DirectRatchetSessionRecord?> GetRatchetSessionRecordAsync(PublicIdentityId peerId, PublicIdentityId relayIdentityId)
+{
+    using var scope = Services.CreateScope();
+    var sessionRepo = scope.ServiceProvider.GetRequiredService<IRatchetSessionRepository>();
+    return await sessionRepo.GetRecordAsync(IdentityId, DeviceId, peerId, DeviceId.Primary, relayIdentityId).ConfigureAwait(false);
+}
+
+public async Task<int> GetPendingHandshakeCountAsync(PublicIdentityId peerId)
+{
+    using var scope = Services.CreateScope();
+    var pendingRepo = scope.ServiceProvider.GetRequiredService<IPendingHandshakeRepository>();
+    return (await pendingRepo.GetPendingHandshakesAsync(IdentityId, peerId).ConfigureAwait(false)).Count;
 }
 
 public async Task AssertPeerForgottenAsync(PublicIdentityId peerId, PublicIdentityId relayIdentityId)
@@ -217,6 +247,15 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         aliceChannelId.Should().Be(aliceBob.ChannelFor(alice));
         await alice.WaitForChannelStatusAsync(aliceChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
         await alice.WaitForContactStateAsync(bob.IdentityId, ContactState.Active, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+
+        // The share-back's observable payload effects: A's routing capability is
+        // repopulated; B's pre-forget session is archived (in-flight decrypts still work).
+        (await alice.GetPeerRoutingCapabilityAsync(bob.IdentityId).ConfigureAwait(false))
+            .Should().NotBeNull("B's share-back repopulates A's PeerMailboxRouting (UAK/delivery token)");
+        var bobRecord = await bob.GetRatchetSessionRecordAsync(alice.IdentityId, relay.RelayIdentityId).ConfigureAwait(false);
+        bobRecord!.ActiveSession.Should().NotBeNull();
+        bobRecord.ArchivedSessions.Should().HaveCount(1, "the pre-forget session is archived");
+
         await aliceBob.SendAndAwaitAsync(alice, "a-after-rehandshake").ConfigureAwait(false);
         await aliceBob.SendAndAwaitAsync(bob, "b-after-rehandshake").ConfigureAwait(false);
 
@@ -238,12 +277,17 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         await bob.ForgetPeerAsync(alice.IdentityId).ConfigureAwait(false);
         var inviteUri3 = await alice.CreateInvitationAsync(relay.Endpoint).ConfigureAwait(false);
         var bobBlockedChannelId = await bob.ConnectWithInvitationAsync(inviteUri3).ConfigureAwait(false);
+
+        // One short negative wait (any staged request would fire the event), then
+        // assert observable state directly — keeps each provider leg to ~3s of settling.
         Assert.ThrowsAsync<TimeoutException>(
-            () => alice.WaitForInboundContactRequestAsync(TimeSpan.FromSeconds(5), bob.IdentityId));
-        Assert.ThrowsAsync<TaskCanceledException>(
-            () => bob.WaitForChannelStatusAsync(bobBlockedChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(5)));
+            () => alice.WaitForInboundContactRequestAsync(TimeSpan.FromSeconds(3), bob.IdentityId));
+        (await alice.GetPendingHandshakeCountAsync(bob.IdentityId).ConfigureAwait(false))
+            .Should().Be(0, "a blocked sender stages no pending handshake");
         (await alice.GetPeerContactAsync(bob.IdentityId).ConfigureAwait(false))!.TrustLevel
             .Should().Be(PeerTrustLevel.Blocked);
+        (await bob.GetDirectChannelStatusAsync(bobBlockedChannelId).ConfigureAwait(false))
+            .Should().Be(DirectChannelStatus.PendingAcceptance);
 
         // === Phase 6: Rejected contact re-initiation → restaged consent (IMP-2c) ===
         var carolInvite = await alice.CreateInvitationAsync(relay.Endpoint).ConfigureAwait(false);
@@ -283,13 +327,13 @@ using Percolator.PluginSdk.Profiles;
 
 **Hunk 2** — add fields (with the other `private readonly` deps ~:39-50):
 ```csharp
-private readonly IPayloadSender _payloadSender;
+private readonly IPairwisePayloadSender _payloadSender;
 private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
 private readonly ILogger<HandshakeResponder> _logger;
 ```
 
 **Hunk 3** — ctor: append params after `ISessionWirePacker wirePacker`:
-`IPayloadSender payloadSender, IInitialHandshakePayloadProvider initialPayloadProvider, ILogger<HandshakeResponder> logger`
+`IPairwisePayloadSender payloadSender, IInitialHandshakePayloadProvider initialPayloadProvider, ILogger<HandshakeResponder> logger`
 and assigns matching existing style:
 ```csharp
 _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
@@ -325,10 +369,11 @@ Next to `byte[]? decryptedToDispatch = null;` (~:294) add:
 ```csharp
 var committedFreshPeerInitiation = false;
 ```
-Inside the Case-2 `else` branch (fresh `InitiatorBaseKey`, ~:598-609), as the last statement after `await _sessionRepo.SaveRecordAsync(record, ct)` and the `_deviceRegistrationStore.UpsertAsync` call:
+Inside the Case-2 `else` branch (fresh `InitiatorBaseKey`, ~:598-609), as the last statement after `await _sessionRepo.SaveRecordAsync(record, ct)` and the `_deviceRegistrationStore.UpsertAsync` call — the `placement` local is already in scope there (:598):
 ```csharp
-committedFreshPeerInitiation = true;
+committedFreshPeerInitiation = placement == NewSessionPlacement.Active;
 ```
+The `Active` gate matters: when `DecidePeerInitiationPlacement` returns `Archived` (simultaneous initiation — B's own in-flight `LocalNew` won the lexicographic base-key tie-break), A's session landed in the archive and B's own initiation will activate A's side on arrival — a share-back on B's session would emit a redundant `PreKey` message.
 
 **Hunk 7** — immediately before `return DomainResult.Success();` at the end of `ProcessActiveInvitationAsync` (~:765):
 ```csharp
@@ -364,7 +409,7 @@ private async Task TryShareBackAsync(
             return;
         }
 
-        var sendRes = await _payloadSender.SendPayloadAsync(
+        var sendRes = await _payloadSender.SendPairwisePayloadAsync(
             new OutboundPayloadContext(
                 channelId,
                 envelope.RecipientIdentityId,
@@ -450,13 +495,20 @@ New tests in `HandshakeServiceTests` (fixtures already exist: `MakeAliceTrustedC
    - Act: receive.
    - Assert: `_payloadSender.SentPayloads.Should().BeEmpty()`; `(await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().NotBeEmpty()`.
 
-5. `ReceiveInvitationAsync_ShareBackSendFailure_StillReturnsSuccess`
+5. `ReceiveInvitationAsync_RejectedContact_QuarantinesAndDoesNotShareBack` (pins IMP-2c)
+   - Arrange: `await MakeAliceTrustedContactAsync()`, then reject — `var contact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId); contact!.Reject(block: false, _timeProvider).IsSuccess.Should().BeTrue(); await _contactRepo.SaveAsync(contact);` (State → `Rejected`); `bobBundle` + `StoreBobPreKeysAsync`; `envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray())`.
+   - Act: `await _handshakeResponder.ReceiveInvitationAsync(envelope)`.
+   - Assert: `_payloadSender.SentPayloads.Should().BeEmpty()`; `(await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().NotBeEmpty()`; `(await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId))!.State.Should().Be(ContactState.PendingApproval)` (reopened, not silently re-accepted).
+
+6. `ReceiveInvitationAsync_ShareBackSendFailure_StillReturnsSuccess`
    - Arrange: same as test 1 plus `_payloadSender.ResultToReturn = DomainResult.Failure(new DomainError("SEND_FAILED", "boom"))`.
    - Act + Assert: `result.IsSuccess.Should().BeTrue()`; `(await _sessionRepo.HasActiveSessionAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue()`.
 
-6. Existing co-member test (`ReceiveInvitationAsync_...` with `GroupChannelId = groupId`, ~:960): append `_payloadSender.SentPayloads.Should().BeEmpty();` to its asserts.
+7. Existing co-member test (`ReceiveInvitationAsync_...` with `GroupChannelId = groupId`, ~:960): append `_payloadSender.SentPayloads.Should().BeEmpty();` to its asserts.
 
-Verify: `dotnet test Percolator.Application.Tests --filter "FullyQualifiedName~HandshakeServiceTests"`.
+8. `AppHostPipelineTests.cs` (:111-128): append the same three args to the `new HandshakeResponder(...)` call — `_payloadSender` (existing `FakePayloadSender` field at :36, implements `IPairwisePayloadSender`), `new FakeInitialHandshakePayloadProvider()`, `Microsoft.Extensions.Logging.Abstractions.NullLogger<HandshakeResponder>.Instance`. Run the suite — its fresh-initiation scenarios now emit a share-back; confirm nothing asserts on payload counts.
+
+Verify: `dotnet test Percolator.Application.Tests --filter "FullyQualifiedName~HandshakeServiceTests|FullyQualifiedName~AppHostPipelineTests"`.
 
 ### IMP-2c — `Rejected`-state quarantine (decided: quarantine)
 
@@ -478,11 +530,16 @@ Covered by Phase 6 in IMP-1c.
 `CommitPeerInitiation_Archived_InsertsNewestFirst_AndKeepsActive` (:131).
 Confirm they pass: `dotnet test Percolator.Domain.Tests --filter "FullyQualifiedName~DirectRatchetSessionRecordTests"`. No new code.
 
-### IMP-3b — Follow-up (not this change)
+### IMP-3b — Follow-ups (not this change)
 
-Initiator retry while `PendingAcceptance` (`UnacknowledgedPreKeyState`,
-`HandshakeInitiator.cs:208-216`): a lost share-back leaves A pending until B next sends.
-File as follow-up; do not build now.
+- Initiator retry while `PendingAcceptance` (`UnacknowledgedPreKeyState`,
+  `HandshakeInitiator.cs:208-216`): a lost share-back leaves A pending until B next
+  sends. File as follow-up; do not build now.
+- Reverse-direction mid-gap: B messages A *after* A forgets B but *before* A
+  re-handshakes → `SessionNotFound` at A → decryption-error receipt → B's
+  `RecoverResendableSessionAsync` (`InboundIngressPipeline.cs:357-420`) archives and
+  re-initiates — the Signal `session-reset` analog. Already implemented; verify
+  coverage exists or file a follow-up test issue.
 
 ### IMP-4a — `Percolator.Application/Design.md`
 
