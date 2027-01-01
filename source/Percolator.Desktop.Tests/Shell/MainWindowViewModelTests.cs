@@ -296,6 +296,22 @@ public sealed class MainWindowViewModelTests
     }
 
     [Test]
+    public void IsChatsSidebarOpen_PaneWrite_PropagatesToService_AndServicePushUpdatesVm()
+    {
+        using var vm = CreateViewModel();
+
+        // Pane-originated writes (scrim dismiss, narrow-mode collapse, pane drag)
+        // must reach the service — the re-entrancy guard only suppresses echoes
+        // of service-originated pushes.
+        vm.IsChatsSidebarOpen = false;
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeFalse();
+
+        _navigationService.SetChatsSidebarOpen(true);
+        vm.IsChatsSidebarOpen.Should().BeTrue();
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+    }
+
+    [Test]
     public void SelectedConversationId_WhenNull_CurrentChatIsNull()
     {
         using var vm = CreateViewModel();
