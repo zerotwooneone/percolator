@@ -132,6 +132,11 @@ checks anywhere.**
     under its existing lock. In `UnauthenticatedDeliveryEndpoint` keep the
     `inboundCost` dictionary build, then call `TryConsumeBatchAsync(inboundCost,
     "inbound.bytes", ct)` once.
+  - **Ripples (required):** new port member must be added to the two
+    `StubRateLimiter` test doubles (`Percolator.Infrastructure.Tests/Transport/Endpoints/AuthenticatedRelayEndpointTests.cs:63`
+    and `Percolator.Infrastructure.Windows.Tests/Transport/LiveMailboxPushTests.cs:116`),
+    and the new port member must be traced in the layer's `Design.md`/
+    `Requirements.md` (interface-surface spec coverage).
   - **Verify:** limiter unit tests — one exhausted member → no member charged;
     endpoint test — second destination saturated → first destination's
     `inbound.bytes` unchanged.
@@ -199,7 +204,9 @@ checks anywhere.**
     2. `PendingMailboxRegistrationEntity` in **both**
        `Percolator.Infrastructure.Sqlite/Persistence/Entities/RelayEntities.cs:42`
        and `Percolator.Infrastructure.Postgres/Persistence/Entities/RelayEntities.cs:42`:
-       add `byte[]? ApplicantIdentityKey`; update both providers' repository
+       add `byte[] ApplicantIdentityKey` — **non-nullable**, map with
+       `IsRequired()` in both DbContext configurations to match the record
+       (DECIDE-1: no backward compat); update both providers' repository
        mapping + upsert.
     3. Migration for the new column (per DECIDE-1 branch).
     4. `AuthenticatedRelayEndpoint`: the requester key is already parsed
@@ -329,18 +336,22 @@ checks anywhere.**
 - **IMP-4a [high]** `GrpcSwarmTrackerClient.cs:47` — per DECIDE-2 (rotate):
   in `ResumeTransferAsync` (`FileTransferActionHandler.cs` ~:710), replace
   `transportContext.EphemeralPeerId` with `EphemeralSwarmPeerId.Generate()`
-  (factory confirmed — `ApplicationValueObjects.cs`, used at :284) and persist
-  the updated context **before** `AnnounceAsync`; the stale slot expires at the
-  relay's 5-min TTL (accepted). Also fix `Unregister`'s swallowed
+  (factory confirmed — `ApplicationValueObjects.cs`, used at :284) but persist
+  it **only after `AnnounceAsync` succeeds** — together with `session` (see
+  IMP-4b), so a failed announce leaves zero mutated state. The stale slot
+  expires at the relay's 5-min TTL (accepted). Also fix `Unregister`'s swallowed
   `Removed=false` — surface it as a `LogWarning` at minimum.
   - **Verify:** transfer test — persist context, drop client (new seed), resume →
     announce succeeds under the fresh peer id.
 - **IMP-4b [high]** `FileTransferActionHandler.cs:710-726` — Resumed persisted
   before fallible announce.
-  - **Change:** move `await _sessionRepository.SaveSessionAsync(session, ct)`
-    to **after** the `AnnounceAsync` success check; on `announceOutcome.IsFailure`
-    return the failure without persisting — the previously saved Paused state
-    stays intact, matching the adjacent comment.
+  - **Change:** persist **both** `session` and the rotated `transportContext`
+    **after** `AnnounceAsync` succeeds: move
+    `await _sessionRepository.SaveSessionAsync(session, ct)` and the
+    `_transportStore.SaveTransportContextAsync(...)` write for the rotated peer
+    id to after the `announceOutcome.IsFailure` check; on failure return without
+    persisting — the previously saved Paused state stays intact, matching the
+    adjacent comment.
   - **Verify:** announce-failure resume test → session remains Paused.
 - **IMP-4c [high]** `FileTransferActionHandler.cs:326-359` — orphaned manifest
   blob on announce-fail.
