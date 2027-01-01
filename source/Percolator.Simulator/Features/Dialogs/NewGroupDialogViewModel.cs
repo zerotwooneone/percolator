@@ -94,14 +94,12 @@ public sealed partial class NewGroupDialogViewModel : ViewModelBase
             {
                 foreach (var ex in _topologyState.Exchanges)
                 {
-                    AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint));
+                    AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint, IsSelfHosted: true));
                 }
             }
 
-            if (AvailableRelays.Count > 0)
-            {
-                SelectedRelay = AvailableRelays[0];
-            }
+            SelectedRelay = AvailableRelays.FirstOrDefault(o => !o.IsSelfHosted && o.Endpoint is not null)
+                            ?? AvailableRelays.FirstOrDefault(o => o.Endpoint is not null);
 
             // Populate other personas in the workbench topology as candidate group members
             Contacts.Clear();

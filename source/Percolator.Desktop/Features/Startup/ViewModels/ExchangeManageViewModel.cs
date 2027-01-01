@@ -258,7 +258,7 @@ public partial class ExchangeManageViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDeleteExchange))]
     private async Task DeleteExchangeAsync(System.Threading.CancellationToken ct)
     {
-        if (!_initialized || IsExchangeRunning)
+        if (!CanDeleteExchange())
         {
             return;
         }
@@ -273,9 +273,13 @@ public partial class ExchangeManageViewModel : ViewModelBase
             return;
         }
 
-        var result = await _relayDeletionWorkflow
-            .DeleteExchangeRegistrationAsync(new PublicIdentityId(_relayIdentityId), ct)
-            .ConfigureAwait(true);
+        var result = IsSelfHosted
+            ? await _exchanges
+                .DeleteSelfHostedAsync(new PublicIdentityId(_relayIdentityId), ct)
+                .ConfigureAwait(true)
+            : await _relayDeletionWorkflow
+                .DeleteExchangeRegistrationAsync(new PublicIdentityId(_relayIdentityId), ct)
+                .ConfigureAwait(true);
         if (result.IsFailure)
         {
             _logger.LogWarning("Delete Exchange failed for {RelayId}: {Error}", _relayIdentityId, result.Error.Description);
@@ -287,7 +291,7 @@ public partial class ExchangeManageViewModel : ViewModelBase
         _dialogContext.Close(true);
     }
 
-    private bool CanDeleteExchange() => _initialized && !IsExchangeRunning;
+    private bool CanDeleteExchange() => _initialized && (IsSelfHosted || !IsExchangeRunning);
 
     /// <summary>[ Done ] — closes with the changed-flag result.</summary>
     [RelayCommand]

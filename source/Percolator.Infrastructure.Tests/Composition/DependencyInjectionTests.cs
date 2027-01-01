@@ -191,6 +191,8 @@ public sealed class DependencyInjectionTests
             typeof(RelayMailboxDrainHost),
             typeof(RelayGroupStreamWorker)
         ]);
+        serviceTypes.Should().NotContain(typeof(KestrelPeerTransportServer),
+            "the transport starts only via StartSelfHostedEndpointAsync — a persona session must not bind a listener on its own");
     }
 
     [Test]

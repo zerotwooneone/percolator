@@ -79,7 +79,6 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<PeerTransportServerOptions>();
         services.AddSingleton<KestrelPeerTransportServer>();
         services.AddSingleton<IPeerTransportServer>(sp => sp.GetRequiredService<KestrelPeerTransportServer>());
-        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<KestrelPeerTransportServer>());
 
         // Session-bound: opens one scope per mailbox drain to resolve the per-node
         // ISealedEnvelopeUnwrapper/IInboundIngressPipeline (CTX-02 lifetime audit).

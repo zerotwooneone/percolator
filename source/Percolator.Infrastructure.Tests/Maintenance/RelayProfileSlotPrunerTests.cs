@@ -1,4 +1,5 @@
 using Percolator.Application.Delivery.Events;
+using Percolator.Application.Ports;
 
 namespace Percolator.Infrastructure.Tests.Maintenance;
 
@@ -106,5 +107,36 @@ public sealed class RelayProfileSlotPrunerTests
 
         purgedCount.Should().Be(0);
         publisher.PublishedEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_WithoutSelfHostedRelayIdentity_LeavesRelayTablesUntouched()
+    {
+        using var testDb = new SqliteTestDb();
+        var factory = new TestDbContextFactory(testDb);
+
+        var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var publisher = new FakeEventPublisher();
+        var pruner = new RelayProfileSlotPruner(
+            new SqliteRelayProfileRepository(factory), publisher, new TestTimeProvider(t0),
+            selfHostedRelay: new SelfHostedRelayIdentityContext());
+
+        testDb.DbContext.RelayProfileSlots.Add(new RelayProfileSlotEntity
+        {
+            BlindedLocator = new byte[32],
+            WriteTokenHash = new byte[32],
+            Ciphertext = new byte[100],
+            Nonce = new byte[12],
+            Revision = 1,
+            ExpiresAtUtc = t0.AddHours(-2)
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        int purgedCount = await pruner.SweepAsync();
+
+        purgedCount.Should().Be(0,
+            "a persona session with no self-hosted exchange must not prune relay tables");
+        publisher.PublishedEvents.Should().BeEmpty();
+        (await testDb.DbContext.RelayProfileSlots.CountAsync()).Should().Be(1);
     }
 }

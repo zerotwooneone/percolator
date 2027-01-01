@@ -11,7 +11,7 @@ using System.Net;
 /// </summary>
 public sealed class PeerTransportServerOptions
 {
-    public IPAddress BindAddress { get; set; } = IPAddress.Any;
+    public IPAddress BindAddress { get; set; } = IPAddress.Loopback;
 
     /// <summary>
     /// Maximum number of concurrent TCP connections the listener holds.

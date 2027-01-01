@@ -81,6 +81,16 @@ public interface IExchangeDirectory
         CancellationToken ct = default);
 
     /// <summary>
+    /// Deletes a self-hosted exchange end-to-end: stops the shared listener when this
+    /// exchange owns it, unlinks every linked persona, shreds the registration
+    /// (keys, ledger epochs, associations, settings row), and clears the persisted
+    /// launch selection.
+    /// </summary>
+    Task<DomainResult> DeleteSelfHostedAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Provisions mailboxes (registration + pre-key publication) for each persona against every
     /// exchange it is linked to. Aggregates failures rather than aborting the launch.
     /// </summary>

@@ -201,6 +201,13 @@
         <Setter Property="Padding" Value="0" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <!-- FluentAvalonia's checked state paints the template ContentPresenter with a
+             solid accent fill that washes out the identicon and hides the nested
+             CheckBox — override with a subtle tinted surface; the accent ring on the
+             card border carries the selection signal. -->
+        <Style Selector="^:checked /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
         <Style Selector="^:checked Border.persona-card">
             <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}" />
             <Setter Property="BorderThickness" Value="2" />

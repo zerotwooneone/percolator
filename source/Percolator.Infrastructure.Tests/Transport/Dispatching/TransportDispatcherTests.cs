@@ -126,6 +126,8 @@ public sealed class TransportDispatcherTests
                 : DomainResult<MailboxTokenTriad>.Failure(new DomainError("NOT_LINKED", "Not linked")));
         public Task<DomainResult> EnsureMailboxProvisionedAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) => Task.FromResult(DomainResult.Success());
         public Task<DomainResult> ProvisionLinkedMailboxesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default) => Task.FromResult(DomainResult.Success());
+
+        public Task<DomainResult> UpdateLocalRelayHostEndpointAsync(PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CancellationToken ct = default) => Task.FromResult(DomainResult.Success());
     }
 
     private sealed class StubContactRepo : IPeerContactRepository

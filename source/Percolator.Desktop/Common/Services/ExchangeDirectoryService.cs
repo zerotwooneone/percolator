@@ -2,6 +2,7 @@
 
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
@@ -9,6 +10,7 @@ using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
@@ -41,6 +43,9 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     private readonly IPreKeyMaintenanceService _preKeyMaintenance;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISelfHostedRelayIdentityContext _selfHostedRelay;
+    private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
+    private readonly IExchangeLaunchSelectionStore _selectionStore;
+    private readonly ILogger<ExchangeDirectoryService> _logger;
 
     public ExchangeDirectoryService(
         IRelayDirectory directory,
@@ -50,7 +55,10 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         IDesktopSettingsRepository settings,
         IPreKeyMaintenanceService preKeyMaintenance,
         IServiceScopeFactory scopeFactory,
-        ISelfHostedRelayIdentityContext selfHostedRelay)
+        ISelfHostedRelayIdentityContext selfHostedRelay,
+        IRelayDeletionWorkflow relayDeletionWorkflow,
+        IExchangeLaunchSelectionStore selectionStore,
+        ILogger<ExchangeDirectoryService> logger)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
@@ -60,6 +68,9 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _selfHostedRelay = selfHostedRelay ?? throw new ArgumentNullException(nameof(selfHostedRelay));
+        _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
+        _selectionStore = selectionStore ?? throw new ArgumentNullException(nameof(selectionStore));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
@@ -274,7 +285,79 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         await _transport
             .StartAsync(IPAddress.Any, new PortNumber(exchange.RequestedPort), ct)
             .ConfigureAwait(false);
+        if (_transport.BoundPort is { } boundPort)
+        {
+            // The lease may have landed off the preferred port — converge the stored
+            // endpoint so linked personas dial the port actually bound.
+            var convergence = await _directory
+                .UpdateLocalRelayHostEndpointAsync(
+                    new PublicIdentityId(exchange.RelayIdentityId),
+                    RelayEndpoint.FromHostAndPort(SelfHostedBindHost, boundPort.Value),
+                    ct)
+                .ConfigureAwait(false);
+            if (convergence.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Failed to persist bound endpoint {Endpoint} for self-hosted relay {RelayId}: {Error}",
+                    boundPort.Value,
+                    exchange.RelayIdentityId,
+                    convergence.Error.Description);
+            }
+        }
+
         return _transport.BoundPort?.Value;
+    }
+
+    public Task<DomainResult> DeleteSelfHostedAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => DeleteSelfHostedCoreAsync(relayIdentityId, t), ct);
+
+    private async Task<DomainResult> DeleteSelfHostedCoreAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct)
+    {
+        var relays = await _directory.ListAsync(ct).ConfigureAwait(false);
+        var entry = relays.FirstOrDefault(r => r.RelayIdentityId == relayIdentityId);
+        if (entry is null || !entry.IsLocalRelayHost)
+        {
+            return DomainResult.Failure(new DomainError(
+                "RELAY_NOT_SELF_HOSTED", "Only a self-hosted exchange can be deleted through this operation."));
+        }
+
+        // Stop the shared listener only when THIS exchange owns the identity context —
+        // deleting a stopped exchange must not kill a different exchange's listener.
+        if (_selfHostedRelay.RelayIdentityId?.Value == relayIdentityId.Value)
+        {
+            await _transport.StopAsync(ct).ConfigureAwait(false);
+            _selfHostedRelay.ClearRelayIdentity();
+        }
+
+        foreach (var personaId in entry.LinkedOwnerIdentityIds)
+        {
+            var unlinkResult = await _relayDeletionWorkflow
+                .UnlinkPersonaFromRelayAsync(personaId, relayIdentityId, purgeOrDeleteMailbox: false, ct)
+                .ConfigureAwait(false);
+            if (unlinkResult.IsFailure)
+            {
+                return unlinkResult;
+            }
+        }
+
+        var deleteResult = await _relayDeletionWorkflow
+            .DeleteExchangeRegistrationAsync(relayIdentityId, ct)
+            .ConfigureAwait(false);
+        if (deleteResult.IsFailure)
+        {
+            return deleteResult;
+        }
+
+        var selected = (await _selectionStore.LoadAsync(ct).ConfigureAwait(false))
+            .Where(id => id != relayIdentityId.Value)
+            .ToList();
+        await _selectionStore.SaveAsync(selected, ct).ConfigureAwait(false);
+
+        return DomainResult.Success();
     }
 
     public Task<DomainResult> ProvisionLinkedMailboxesAsync(
@@ -365,6 +448,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
             settings.TryGetValue(relay.RelayIdentityId, out var entity)
                 ? entity.PreferredPort
                 : relay.Endpoint.Port ?? DefaultPreferredPort,
+            entity?.LastBoundPort,
             relay.IsLocalRelayHost,
             relay.LinkedOwnerIdentityIds.Select(id => id.Value).ToList());
 }

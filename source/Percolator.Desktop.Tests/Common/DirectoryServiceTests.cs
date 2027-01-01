@@ -2,12 +2,14 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -179,25 +181,32 @@ public sealed class DirectoryServiceTests
         out Mock<IIdentityProfileRepository> profiles,
         out Mock<IRelayMailboxCapabilityStore> capabilities,
         out Mock<IPeerTransportServer> transport,
-        out Mock<IDesktopSettingsRepository> settings)
+        out Mock<IDesktopSettingsRepository> settings,
+        out SelfHostedRelayIdentityContext selfHosted,
+        out Mock<IRelayDeletionWorkflow> deletion,
+        out Mock<IExchangeLaunchSelectionStore> selectionStore)
     {
         directory = new Mock<IRelayDirectory>(MockBehavior.Strict);
         profiles = new Mock<IIdentityProfileRepository>(MockBehavior.Strict);
         capabilities = new Mock<IRelayMailboxCapabilityStore>(MockBehavior.Strict);
         transport = new Mock<IPeerTransportServer>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
+        selfHosted = new SelfHostedRelayIdentityContext();
+        deletion = new Mock<IRelayDeletionWorkflow>(MockBehavior.Strict);
+        selectionStore = new Mock<IExchangeLaunchSelectionStore>(MockBehavior.Strict);
         return new ExchangeDirectoryService(
             directory.Object, profiles.Object, capabilities.Object, transport.Object, settings.Object,
             new Mock<IPreKeyMaintenanceService>(MockBehavior.Loose).Object,
             new Mock<IServiceScopeFactory>(MockBehavior.Loose).Object,
-            new SelfHostedRelayIdentityContext());
+            selfHosted, deletion.Object, selectionStore.Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ExchangeDirectoryService>.Instance);
     }
 
     [Test]
     public async Task ExchangeList_MergesSavedPortPreferences()
     {
         var svc = ExchangeService(
-            out var directory, out _, out _, out _, out var settings);
+            out var directory, out _, out _, out _, out var settings, out _, out _, out _);
         var relayId = new PublicIdentityId(Guid.NewGuid());
         var linked = new PublicIdentityId(Guid.NewGuid());
         directory
@@ -227,7 +236,7 @@ public sealed class DirectoryServiceTests
     public async Task ExchangeLink_ForwardsDirectoryResult()
     {
         var svc = ExchangeService(
-            out var directory, out _, out _, out _, out _);
+            out var directory, out _, out _, out _, out _, out _, out _, out _);
         var relayId = new PublicIdentityId(Guid.NewGuid());
         var personaId = new PublicIdentityId(Guid.NewGuid());
         directory
@@ -267,7 +276,7 @@ public sealed class DirectoryServiceTests
     public async Task ExchangeUnlink_WithoutPurge_NeverTouchesCapabilityStore()
     {
         var svc = ExchangeService(
-            out var directory, out _, out var capabilities, out _, out _);
+            out var directory, out _, out var capabilities, out _, out _, out _, out _, out _);
         var relayId = new PublicIdentityId(Guid.NewGuid());
         var personaId = new PublicIdentityId(Guid.NewGuid());
         directory
@@ -291,7 +300,7 @@ public sealed class DirectoryServiceTests
     public async Task ExchangeStart_WhenTransportAlreadyRunning_ReturnsBoundPort()
     {
         var svc = ExchangeService(
-            out _, out _, out _, out var transport, out _);
+            out _, out _, out _, out var transport, out _, out _, out _, out _);
         transport.SetupGet(t => t.IsRunning).Returns(true);
         transport.SetupGet(t => t.BoundPort).Returns(new PortNumber(5400));
 
@@ -307,5 +316,153 @@ public sealed class DirectoryServiceTests
                 It.IsAny<PortNumber>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Test]
+    public async Task ExchangeStart_ConvergesStoredEndpointToBoundPort()
+    {
+        var svc = ExchangeService(
+            out var directory, out _, out _, out var transport, out _, out _, out _, out _);
+        var relayId = Guid.NewGuid();
+        transport.SetupGet(t => t.IsRunning).Returns(false);
+        transport
+            .Setup(t => t.StartAsync(
+                It.IsAny<System.Net.IPAddress>(),
+                It.IsAny<PortNumber>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        transport.SetupGet(t => t.BoundPort).Returns(new PortNumber(5101));
+        directory
+            .Setup(d => d.UpdateLocalRelayHostEndpointAsync(
+                It.IsAny<PublicIdentityId>(),
+                It.IsAny<RelayEndpoint>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
+        var lease = new Mock<IPortLease>();
+        var descriptor = new ExchangeLaunchDescriptor(relayId, "Hub", 5100, lease.Object);
+
+        var bound = await svc.StartSelfHostedEndpointAsync(descriptor);
+
+        bound.Should().Be(5101);
+        lease.Verify(l => l.Dispose(), Times.Once,
+            "the port-claim socket must be released before the transport binds");
+        directory.Verify(
+            d => d.UpdateLocalRelayHostEndpointAsync(
+                new PublicIdentityId(relayId),
+                It.Is<RelayEndpoint>(e => e.Port == 5101),
+                It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the lease can land off the preferred port; personas must dial the bound port");
+    }
+
+    [Test]
+    public async Task ExchangeDelete_OwnedListener_StopsTransport_UnlinksAndShreds()
+    {
+        var svc = ExchangeService(
+            out var directory, out _, out _, out var transport, out _, out var selfHosted,
+            out var deletion, out var selectionStore);
+        var relayId = new PublicIdentityId(Guid.NewGuid());
+        var persona = new PublicIdentityId(Guid.NewGuid());
+        var otherSelected = Guid.NewGuid();
+        selfHosted.SetRelayIdentity(relayId);
+        directory
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>
+            {
+                new(relayId, "Hub", RelayEndpoint.FromHostAndPort("127.0.0.1", 5100), true,
+                    new List<PublicIdentityId> { persona })
+            });
+        transport
+            .Setup(t => t.StopAsync(It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        deletion
+            .Setup(d => d.UnlinkPersonaFromRelayAsync(
+                persona, relayId, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
+        deletion
+            .Setup(d => d.DeleteExchangeRegistrationAsync(relayId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
+        selectionStore
+            .Setup(s => s.LoadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Guid> { relayId.Value, otherSelected });
+        selectionStore
+            .Setup(s => s.SaveAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var result = await svc.DeleteSelfHostedAsync(relayId);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        transport.Verify(t => t.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
+        selfHosted.RelayIdentityId.Should().BeNull("the identity context clears with its listener");
+        deletion.Verify(
+            d => d.UnlinkPersonaFromRelayAsync(persona, relayId, false, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the registration shred replaces the per-mailbox purge");
+        deletion.Verify(
+            d => d.DeleteExchangeRegistrationAsync(relayId, It.IsAny<CancellationToken>()),
+            Times.Once);
+        selectionStore.Verify(
+            s => s.SaveAsync(
+                It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(otherSelected)),
+                It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the deleted exchange must leave the persisted launch selection");
+    }
+
+    [Test]
+    public async Task ExchangeDelete_OtherExchangeOwnsListener_LeavesTransportRunning()
+    {
+        var svc = ExchangeService(
+            out var directory, out _, out _, out var transport, out _, out var selfHosted,
+            out var deletion, out var selectionStore);
+        var relayId = new PublicIdentityId(Guid.NewGuid());
+        var running = new PublicIdentityId(Guid.NewGuid());
+        selfHosted.SetRelayIdentity(running);
+        directory
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>
+            {
+                new(relayId, "Hub", RelayEndpoint.FromHostAndPort("127.0.0.1", 5100), true,
+                    new List<PublicIdentityId>())
+            });
+        deletion
+            .Setup(d => d.DeleteExchangeRegistrationAsync(relayId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
+        selectionStore
+            .Setup(s => s.LoadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Guid>());
+        selectionStore
+            .Setup(s => s.SaveAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var result = await svc.DeleteSelfHostedAsync(relayId);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        transport.Verify(
+            t => t.StopAsync(It.IsAny<CancellationToken>()),
+            Times.Never,
+            "deleting a stopped exchange must not kill a different exchange's listener");
+        selfHosted.RelayIdentityId.Should().Be(running);
+    }
+
+    [Test]
+    public async Task ExchangeDelete_RemoteRegistration_FailsNotSelfHosted()
+    {
+        var svc = ExchangeService(
+            out var directory, out _, out _, out _, out _, out _, out _, out _);
+        var relayId = new PublicIdentityId(Guid.NewGuid());
+        directory
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>
+            {
+                new(relayId, "percolator://remote.example.com:5102",
+                    RelayEndpoint.FromHostAndPort("remote.example.com", 5102), false,
+                    new List<PublicIdentityId>())
+            });
+
+        var result = await svc.DeleteSelfHostedAsync(relayId);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("RELAY_NOT_SELF_HOSTED");
     }
 }

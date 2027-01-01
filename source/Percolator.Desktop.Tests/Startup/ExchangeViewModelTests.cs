@@ -32,7 +32,7 @@ public sealed class ExchangeViewModelTests
         bool selfHosted = true,
         int port = 5152,
         params Guid[] linkedPersonas) =>
-        new(Guid.NewGuid(), name, $"127.0.0.1:{port}", port, selfHosted,
+        new(Guid.NewGuid(), name, $"127.0.0.1:{port}", port, null, selfHosted,
             linkedPersonas.ToList());
 
     private static PersonaDirectoryEntry Persona(string name) =>

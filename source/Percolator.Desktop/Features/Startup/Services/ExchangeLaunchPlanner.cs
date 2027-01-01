@@ -83,6 +83,13 @@ public sealed class ExchangeLaunchPlanner : IExchangeLaunchPlanner
                 return null;
             }
 
+            if (lease.Port != entry.PreferredPort)
+            {
+                _logger.LogWarning(
+                    "Auto-start exchange {Exchange} preferred port {PreferredPort} in use; bound to {BoundPort} instead.",
+                    entry.DisplayName, entry.PreferredPort, lease.Port);
+            }
+
             var descriptor = new ExchangeLaunchDescriptor(
                 entry.RelayIdentityId, entry.DisplayName, lease.Port, lease);
             descriptors.Add(descriptor);

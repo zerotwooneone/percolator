@@ -128,7 +128,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
 
             if (SelectedRelay == null && AvailableRelays.Count > 0)
             {
-                SelectedRelay = AvailableRelays[0];
+                SelectedRelay = AvailableRelays.FirstOrDefault(r => !r.IsLocalRelayHost) ?? AvailableRelays[0];
             }
 
             var contacts = await _contactQueryService.GetContactSummariesAsync(_activePersonaId, ct).ConfigureAwait(true);

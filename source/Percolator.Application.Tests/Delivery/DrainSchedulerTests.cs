@@ -706,6 +706,10 @@ public sealed class DrainSchedulerTests
         public Task<DomainResult> ProvisionLinkedMailboxesAsync(
             PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
             throw new NotSupportedException();
+
+        public Task<DomainResult> UpdateLocalRelayHostEndpointAsync(
+            PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CancellationToken ct = default) =>
+            throw new NotSupportedException();
     }
 
 

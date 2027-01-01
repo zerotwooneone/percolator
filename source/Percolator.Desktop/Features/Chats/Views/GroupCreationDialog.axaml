@@ -83,7 +83,14 @@
                           HorizontalAlignment="Stretch">
                     <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="ports:PersonaRelayLinkReadModel">
-                            <TextBlock Text="{Binding DisplayName}" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding DisplayName}" />
+                                <TextBlock Text="self-hosted"
+                                           FontSize="11"
+                                           Opacity="0.6"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding IsLocalRelayHost}" />
+                            </StackPanel>
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
                 </ComboBox>

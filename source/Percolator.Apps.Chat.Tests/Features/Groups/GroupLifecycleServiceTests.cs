@@ -1574,6 +1574,84 @@ public sealed class GroupLifecycleServiceTests
                 "a membership epoch advance must not wipe the group avatar");
     }
 
+    [Test]
+    public async Task MemberJoin_PersistsAvatar_WhenLedgerRetainsAvatar()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateAvatarGroupWithInviteAsync();
+
+        await AcceptAndReconcileAsync(channelId, commitAvatarClear: false);
+
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.Custom>(
+                "a healthy relay ledger retains the encrypted avatar across member-join reconcile");
+    }
+
+    [Test]
+    public async Task SetAvatar_Null_Clear_PropagatesToReconcilingMember()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateAvatarGroupWithInviteAsync();
+
+        await AcceptAndReconcileAsync(channelId, commitAvatarClear: true);
+
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.None>(
+                "an explicit relay-side avatar clear must propagate to reconciling members");
+    }
+
+    private async Task<ChannelId> CreateAvatarGroupWithInviteAsync()
+    {
+        var createResult = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Avatar: new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png")));
+        createResult.IsSuccess.Should().BeTrue(createResult.Error.Description);
+        var channelId = createResult.Value!;
+
+        (await _sut.InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, _creatorId, _inviteeId)))
+            .IsSuccess.Should().BeTrue();
+        return channelId;
+    }
+
+    private async Task AcceptAndReconcileAsync(ChannelId channelId, bool commitAvatarClear)
+    {
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var presentationBytes = new byte[96];
+        presentationBytes[0] = 0x01;
+        _creatorId.TryWriteBytes(presentationBytes.AsSpan(1, 16));
+        material.MasterKey.Span.Slice(0, 16).CopyTo(presentationBytes.AsSpan(17, 16));
+        var adminPresentation = ZkPresentationBytes.FromSpan(presentationBytes);
+
+        if (commitAvatarClear)
+        {
+            var snapshot = (await _relayClient.FetchGroupStateAsync(
+                channelId, _relayEndpoint, adminPresentation, CancellationToken.None)).Value!;
+            (await _relayClient.ApplyGroupChangeAsync(new Percolator.Application.Ports.ApplyGroupChangeRelayRequest(
+                channelId, _relayEndpoint, snapshot.Revision, adminPresentation,
+                new RelayMutationDelta.SetAvatar(null)), CancellationToken.None))
+                .IsSuccess.Should().BeTrue("the ledger clear must commit");
+        }
+
+        // Invitee accepts — PromotePending advances the relay epoch past local.
+        var invitationId = InvitationId.New();
+        await _invitationRepo.AddAsync(new PendingGroupInvitation(
+            _inviteeId, invitationId, channelId, "Team Alpha", _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 1,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!));
+        (await _sut.AcceptGroupInvitationAsync(new AcceptGroupInvitationCommand(invitationId, _inviteeId)))
+            .IsSuccess.Should().BeTrue();
+
+        // The inviter applies the fanned-out change — the reconcile hydrates the
+        // ledger snapshot and rebases the local group.
+        var applyResult = await _sut.ApplyInboundGroupChangeAsync(new ApplyInboundGroupChangeCommand(
+            channelId, _creatorId, SignedGroupChangeBytes.FromSpan(new byte[] { 0x01 })), CancellationToken.None);
+        applyResult.IsSuccess.Should().BeTrue(applyResult.Error.Description);
+    }
+
     private sealed class NoOpPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore
     {
         public Task<Percolator.Domain.Identities.ValueObjects.IdentityKey?> GetPinnedKeyAsync(

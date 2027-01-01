@@ -14,6 +14,7 @@ public sealed record ExchangeDirectoryEntry(
     string DisplayName,
     string Endpoint,
     int PreferredPort,
+    int? LastBoundPort,
     bool IsSelfHosted,
     IReadOnlyList<Guid> LinkedPersonaIds);
 

@@ -620,4 +620,48 @@ public sealed class RelayStateServiceTests
             .Should().BeFalse(
                 "a second persona's disconnect on the same relay must not overwrite the active persona's dot");
     }
+
+    [Test]
+    public async Task PersonaRelayUnlinkedEvent_FromActivePersona_DropsTileFromRail()
+    {
+        var bus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        var kept = PublicIdentityId.New();
+        var removed = PublicIdentityId.New();
+        SeedLinks((kept, "Kept"), (removed, "Removed"));
+        using var service = CreateService(eventSubscriber: bus);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        service.Relays.Should().HaveCount(2);
+
+        // The exchange is gone from the query side before the event lands — reload must reflect it.
+        SeedLinks((kept, "Kept"));
+        await bus.PublishAsync(new Percolator.Application.Connections.Events.PersonaRelayUnlinkedEvent(
+            _personaId, removed, Array.Empty<Percolator.Domain.Channels.ValueObjects.ChannelId>(), DateTimeOffset.UtcNow));
+
+        SpinWait.SpinUntil(
+                () => service.Relays.Count == 1, TimeSpan.FromSeconds(5))
+            .Should().BeTrue(
+                "deleting an exchange must remove its tile from the left rail immediately");
+        service.Relays.Should().ContainSingle(r => r.RelayIdentityId == kept);
+    }
+
+    [Test]
+    public async Task PersonaRelayUnlinkedEvent_FromOtherPersona_IsIgnored()
+    {
+        var bus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        var relayId = PublicIdentityId.New();
+        SeedLinks((relayId, "Relay"));
+        using var service = CreateService(eventSubscriber: bus);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        await bus.PublishAsync(new Percolator.Application.Connections.Events.PersonaRelayUnlinkedEvent(
+            PublicIdentityId.New(), relayId, Array.Empty<Percolator.Domain.Channels.ValueObjects.ChannelId>(), DateTimeOffset.UtcNow));
+
+        // Give the marshalled delivery a window to run before asserting it was filtered.
+        SpinWait.SpinUntil(
+                () => service.Relays.Count != 1, TimeSpan.FromMilliseconds(250))
+            .Should().BeFalse(
+                "a second persona's unlink must not churn the active persona's rail");
+    }
 }

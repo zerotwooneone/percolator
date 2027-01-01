@@ -150,6 +150,29 @@ public sealed class GroupCreationDialogViewModelTests
     }
 
     [Test]
+    public async Task LoadAsync_DefaultSelection_SkipsSelfHostedRelay()
+    {
+        var remoteRelayId = PublicIdentityId.New();
+        var remoteEndpoint = RelayEndpoint.FromHostAndPort("relay.example.com", 5100);
+        _dialogContextMock.Setup(d => d.Data)
+            .Returns(new GroupCreationDialogParameter(_activePersonaId));
+        _relayQueryMock
+            .Setup(r => r.GetRelayLinksForPersonaAsync(_activePersonaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PersonaRelayLinkReadModel>
+            {
+                new PersonaRelayLinkReadModel(_relayId, "Local Relay", _relayEndpoint, true, RelayBindingStatus.Active),
+                new PersonaRelayLinkReadModel(remoteRelayId, "Remote Relay", remoteEndpoint, false, RelayBindingStatus.Active)
+            });
+
+        using var vm = CreateViewModel();
+        await vm.LoadAsync(_dialogContextMock.Object.Data);
+
+        vm.SelectedRelay.Should().NotBeNull();
+        vm.SelectedRelay!.RelayIdentityId.Should().Be(remoteRelayId,
+            "the self-hosted exchange must never be the silent default");
+    }
+
+    [Test]
     public async Task LoadAsync_EnrichesContactRowsWithConversationDisplayNameAndAvatar()
     {
         var avatar = new byte[] { 0x89, 0x50, 0x4E, 0x47 };

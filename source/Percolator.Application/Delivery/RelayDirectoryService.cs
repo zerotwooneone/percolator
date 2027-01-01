@@ -217,6 +217,35 @@ public sealed class RelayDirectoryService : IRelayDirectory
             RelaySigningPublicKey: relaySigningPublicKey));
     }
 
+    public async Task<DomainResult> UpdateLocalRelayHostEndpointAsync(
+        PublicIdentityId relayIdentityId,
+        RelayEndpoint endpoint,
+        CancellationToken ct = default)
+    {
+        var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
+        if (registration is null)
+        {
+            return DomainResult.Failure(
+                new DomainError("RELAY_NOT_FOUND", "No relay registration exists for the given relay identity."));
+        }
+
+        var profile = await _profileRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
+        if (profile?.Role != IdentityRole.RelayHost)
+        {
+            return DomainResult.Failure(new DomainError(
+                "RELAY_NOT_SELF_HOSTED", "Only a local relay host may rebind its stored endpoint."));
+        }
+
+        var updateResult = registration.UpdateEndpoint(endpoint);
+        if (updateResult.IsFailure)
+        {
+            return updateResult;
+        }
+
+        await _relayRepository.SaveAsync(registration, ct).ConfigureAwait(false);
+        return DomainResult.Success();
+    }
+
     public async Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,

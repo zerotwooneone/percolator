@@ -57,7 +57,7 @@ public sealed partial class ExchangeTileViewModel : ViewModelBase
         IsSelfHosted = entry.IsSelfHosted;
         LinkedPersonaIds = entry.LinkedPersonaIds;
         Avatar = avatar;
-        _effectivePort = entry.PreferredPort;
+        _effectivePort = entry.LastBoundPort ?? entry.PreferredPort;
         _notifyChanged = notifyChanged ?? (_ => { });
         SetLinkedPersonas(linkedPersonaChips);
     }

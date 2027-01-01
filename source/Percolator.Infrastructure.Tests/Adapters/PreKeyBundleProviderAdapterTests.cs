@@ -171,6 +171,9 @@ public sealed class PreKeyBundleProviderAdapterTests
 
         public Task<DomainResult> ProvisionLinkedMailboxesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
             throw new NotImplementedException();
+
+        public Task<DomainResult> UpdateLocalRelayHostEndpointAsync(PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CancellationToken ct = default) =>
+            throw new NotImplementedException();
     }
 
     [Test]
