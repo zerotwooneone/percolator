@@ -814,17 +814,27 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         var contacts = await _peerContactQuery.GetContactSummariesAsync(persona.IdentityId, ct).ConfigureAwait(true);
         var memberIds = Group.Members.Select(m => m.MemberId).ToHashSet();
-        var avatarByPeer = _conversations.Conversations
-            .Where(c => c.Kind == ConversationChannelKind.Direct)
-            .GroupBy(c => c.PeerOrGroupId)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Select(c => c.AvatarBytes).FirstOrDefault(a => a is { Length: > 0 }));
-        InviteCandidates = new ObservableCollection<PeerInviteCandidateModel>(
-            contacts
-                .Where(c => c.State == ContactState.Active && !memberIds.Contains(c.IdentityId))
-                .Select(c => new PeerInviteCandidateModel(
-                    c.IdentityId, c.DisplayName, avatarByPeer.GetValueOrDefault(c.IdentityId))));
+        var candidates = contacts
+            .Where(c => c.State == ContactState.Active && !memberIds.Contains(c.IdentityId))
+            .ToList();
+
+        // Contact Nickname is only the peer-id fallback — resolve the canonical
+        // profile display name and avatar PNG (same sources the member list and
+        // the group-creation picker use).
+        var profiles = await _actions.GetPeerProfilesAsync(
+            persona.IdentityId, candidates.Select(c => c.IdentityId).ToList(), ct).ConfigureAwait(true);
+        var items = new List<PeerInviteCandidateModel>(candidates.Count);
+        foreach (var c in candidates)
+        {
+            profiles.TryGetValue(c.IdentityId, out var profile);
+            var avatar = await _avatarCache.GetPeerAvatarAsync(persona.IdentityId, c.IdentityId, ct).ConfigureAwait(true);
+            items.Add(new PeerInviteCandidateModel(
+                c.IdentityId,
+                !string.IsNullOrWhiteSpace(profile?.DisplayName) ? profile.DisplayName : c.DisplayName,
+                avatar));
+        }
+
+        InviteCandidates = new ObservableCollection<PeerInviteCandidateModel>(items);
         ShowInviteEmptyState = InviteCandidates.Count == 0;
     }
 

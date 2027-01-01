@@ -312,29 +312,38 @@ public sealed class ProfileInspectorViewModelTests
         var activePeer = PublicIdentityId.New();
         var pendingPeer = PublicIdentityId.New();
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
-        _conversations.BackingList.Add(new ConversationSummaryModel(
-            ChannelId.New(), activePeer, "Bob", ConversationChannelKind.Direct,
-            relayId: null, lastMessageSnippet: "",
-            lastActivityUtc: DateTimeOffset.UtcNow, avatarBytes: png));
         _peerContactQueryMock
             .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PeerContactSummaryReadModel>
             {
-                new(activePeer, "Bob", PeerTrustLevel.Tofu, ContactState.Active,
+                new(activePeer, activePeer.ToString(), PeerTrustLevel.Tofu, ContactState.Active,
                     DateTimeOffset.UtcNow, false),
                 new(memberId, "Carol", PeerTrustLevel.Tofu, ContactState.Active,
                     DateTimeOffset.UtcNow, false),
                 new(pendingPeer, "Dave", PeerTrustLevel.Untrusted, ContactState.PendingApproval,
                     DateTimeOffset.UtcNow, false),
             });
+        _actionsMock
+            .Setup(a => a.GetPeerProfilesAsync(
+                _personaId, It.Is<IReadOnlyList<PublicIdentityId>>(ids => ids.Contains(activePeer)),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>
+            {
+                [activePeer] = new(activePeer, "Bob", null, false, 0u, DateTimeOffset.UtcNow),
+            });
+        _avatarCacheMock
+            .Setup(c => c.GetPeerAvatarAsync(_personaId, activePeer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(png);
 
         await vm.LoadInviteCandidatesCommand.ExecuteAsync(null);
 
         var candidate = vm.InviteCandidates.Should().ContainSingle().Subject;
         candidate.PeerId.Should().Be(activePeer,
             "members and non-Active contacts are excluded from the invite flyout");
+        candidate.DisplayName.Should().Be("Bob",
+            "the profile display name wins over the contact nickname (a peer-id fallback)");
         candidate.AvatarBytes.Should().BeSameAs(png,
-            "candidates surface the canonical conversation avatar");
+            "candidates surface the persona avatar cache, same source as the member list");
         vm.ShowInviteEmptyState.Should().BeFalse();
     }
 
