@@ -369,7 +369,7 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
             {
                 try
                 {
-                    await _relayBlobClient.DeleteBlobAsync(new Uri(orphanBlob.RelayEndpointUri), orphanBlob.Id, ct).ConfigureAwait(false);
+                    await _relayBlobClient.DeleteBlobAsync(new Uri(orphanBlob.RelayEndpointUri!), orphanBlob.Id, ct).ConfigureAwait(false);
                 }
                 catch (Exception deleteEx)
                 {
