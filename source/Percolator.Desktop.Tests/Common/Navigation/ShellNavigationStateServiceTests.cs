@@ -97,4 +97,26 @@ public sealed class ShellNavigationStateServiceTests
         _service.ToggleInspector();
         _service.IsInspectorOpen.CurrentValue.Should().BeFalse();
     }
+
+    [Test]
+    public void ToggleChatsSidebar_InvertsSidebarState()
+    {
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+
+        _service.ToggleChatsSidebar();
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeFalse();
+
+        _service.ToggleChatsSidebar();
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+    }
+
+    [Test]
+    public void SetChatsSidebarOpen_UpdatesSidebarState()
+    {
+        _service.SetChatsSidebarOpen(false);
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeFalse();
+
+        _service.SetChatsSidebarOpen(true);
+        _service.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+    }
 }

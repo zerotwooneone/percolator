@@ -26,6 +26,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
     private readonly ReactiveProperty<MainPaneKind> _activeMainPane = new(MainPaneKind.Conversation);
     private readonly ReactiveProperty<bool> _isInspectorOpen = new(false);
     private readonly ReactiveProperty<InspectorTarget?> _activeInspectorTarget = new(null);
+    private readonly ReactiveProperty<bool> _isChatsSidebarOpen = new(true);
 
     private DisposableBag _eventBag;
     private bool _disposed;
@@ -72,6 +73,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
     public ReadOnlyReactiveProperty<MainPaneKind> ActiveMainPane => _activeMainPane;
     public ReadOnlyReactiveProperty<bool> IsInspectorOpen => _isInspectorOpen;
     public ReadOnlyReactiveProperty<InspectorTarget?> ActiveInspectorTarget => _activeInspectorTarget;
+    public ReadOnlyReactiveProperty<bool> IsChatsSidebarOpen => _isChatsSidebarOpen;
 
     public void NavigateLeftRail(LeftRailTarget target)
     {
@@ -179,6 +181,39 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         _isInspectorOpen.Value = nextState;
     }
 
+    public void SetChatsSidebarOpen(bool isOpen)
+    {
+        if (_disposed) return;
+
+        bool changed = false;
+        lock (_gate)
+        {
+            if (_isChatsSidebarOpen.Value != isOpen)
+            {
+                _logger.LogInformation("Chats sidebar {State}", isOpen ? "opened" : "collapsed");
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            _isChatsSidebarOpen.Value = isOpen;
+        }
+    }
+
+    public void ToggleChatsSidebar()
+    {
+        if (_disposed) return;
+
+        bool nextState;
+        lock (_gate)
+        {
+            nextState = !_isChatsSidebarOpen.Value;
+        }
+
+        _isChatsSidebarOpen.Value = nextState;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -190,5 +225,6 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         _activeMainPane.Dispose();
         _isInspectorOpen.Dispose();
         _activeInspectorTarget.Dispose();
+        _isChatsSidebarOpen.Dispose();
     }
 }

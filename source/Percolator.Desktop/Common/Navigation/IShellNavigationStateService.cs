@@ -38,6 +38,11 @@ public interface IShellNavigationStateService : IDisposable
     /// </summary>
     ReadOnlyReactiveProperty<InspectorTarget?> ActiveInspectorTarget { get; }
 
+    /// <summary>
+    /// True when the chats sidebar (right pane listing conversations) is open.
+    /// </summary>
+    ReadOnlyReactiveProperty<bool> IsChatsSidebarOpen { get; }
+
     void NavigateLeftRail(LeftRailTarget target);
     void ClearLeftRailSelection();
     void NavigateToRelay(PublicIdentityId relayId);
@@ -46,4 +51,6 @@ public interface IShellNavigationStateService : IDisposable
     void OpenInspector(InspectorTarget target);
     void CloseInspector();
     void ToggleInspector();
+    void SetChatsSidebarOpen(bool isOpen);
+    void ToggleChatsSidebar();
 }

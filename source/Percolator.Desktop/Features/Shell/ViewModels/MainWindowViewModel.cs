@@ -145,6 +145,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             .Subscribe(isOpen => IsInspectorOpen = isOpen)
             .AddTo(ref Bag);
 
+        _navigationService.IsChatsSidebarOpen
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(isOpen => IsChatsSidebarOpen = isOpen)
+            .AddTo(ref Bag);
+
         _navigationService.SelectedConversationId
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(channelId =>
@@ -174,6 +179,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Keeps the navigation service authoritative when the SplitView writes the
+    /// two-way-bound property directly (pane drag, light-dismiss).</summary>
+    partial void OnIsChatsSidebarOpenChanged(bool value)
+    {
+        if (_navigationService.IsChatsSidebarOpen.CurrentValue != value)
+        {
+            _navigationService.SetChatsSidebarOpen(value);
+        }
+    }
+
     [RelayCommand]
     private void ToggleInspector()
     {
@@ -183,7 +198,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private void ToggleChatsSidebar()
     {
-        IsChatsSidebarOpen = !IsChatsSidebarOpen;
+        _navigationService.ToggleChatsSidebar();
     }
 
     /// <summary>Ctrl+K / Ctrl+P — opens the quick-switcher and applies the chosen target.</summary>

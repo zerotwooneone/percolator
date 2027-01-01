@@ -171,6 +171,43 @@ public sealed class TransportsSidebarViewModelTests
     }
 
     [Test]
+    public void SelectRelayCommand_ReClickingActiveRelay_TogglesChatsSidebar()
+    {
+        var relayId = PublicIdentityId.New();
+        var ep = RelayEndpoint.Parse("percolator://relay.net");
+        _relayList.Add(new RelayChannelModel(relayId, "Relay Alpha", ep, RelayConnectionStatus.Connected));
+
+        using var vm = CreateViewModel();
+        vm.SelectRelayCommand.Execute(relayId);
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+
+        vm.SelectRelayCommand.Execute(relayId);
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeFalse();
+        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.Relay(relayId));
+
+        vm.SelectRelayCommand.Execute(relayId);
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+    }
+
+    [Test]
+    public void SelectRelayCommand_SelectingDifferentRelay_ExpandsChatsSidebar()
+    {
+        var relayA = PublicIdentityId.New();
+        var relayB = PublicIdentityId.New();
+        _relayList.Add(new RelayChannelModel(relayA, "A", RelayEndpoint.Parse("percolator://a.net"), RelayConnectionStatus.Connected));
+        _relayList.Add(new RelayChannelModel(relayB, "B", RelayEndpoint.Parse("percolator://b.net"), RelayConnectionStatus.Connected));
+
+        using var vm = CreateViewModel();
+        vm.SelectRelayCommand.Execute(relayA);
+        _navigationService.SetChatsSidebarOpen(false);
+
+        vm.SelectRelayCommand.Execute(relayB);
+
+        _navigationService.IsChatsSidebarOpen.CurrentValue.Should().BeTrue();
+        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.Relay(relayB));
+    }
+
+    [Test]
     public void ClearingLeftRailSelection_ResetsTargetAndSelectedRelay()
     {
         var relayId = PublicIdentityId.New();

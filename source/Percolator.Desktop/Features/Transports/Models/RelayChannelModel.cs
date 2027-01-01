@@ -51,6 +51,7 @@ public sealed partial class RelayChannelModel : RelayRailItemModel
 
     /// <summary>True when this relay is the active Left Rail selection (drives the selection pill).</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolTipText))]
     private bool _isSelected;
 
     /// <summary>First 8 hex chars of the relay identity — disambiguates same-endpoint registrations.</summary>
@@ -59,8 +60,11 @@ public sealed partial class RelayChannelModel : RelayRailItemModel
     /// <summary>
     /// Tooltip: name + endpoint + short relay id. Two distinct <see cref="RelayIdentityId"/>s
     /// can legitimately share an endpoint (relay re-key) — the id lets the user tell them apart.
+    /// The active tile also advertises the re-click collapse gesture (UI-7).
     /// </summary>
-    public string ToolTipText => $"{DisplayName} ({Endpoint.HostPort}) — relay {ShortRelayId}";
+    public string ToolTipText =>
+        $"{DisplayName} ({Endpoint.HostPort}) — relay {ShortRelayId}"
+        + (IsSelected ? " · click again to collapse chats" : string.Empty);
 
     public RelayChannelModel(
         PublicIdentityId relayIdentityId,

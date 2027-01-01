@@ -176,14 +176,28 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
 
     /// <summary>
     /// Switches left rail selection to the specified relay channel ([NAV-01]).
+    /// Re-clicking the already-selected relay toggles the chats sidebar instead
+    /// of re-navigating; selecting a different relay always expands the sidebar.
     /// </summary>
     [RelayCommand]
     public void SelectRelay(PublicIdentityId relayIdentityId)
     {
         if (!relayIdentityId.IsValid) return;
+
+        // Same-relay re-click: toggle the chats sidebar. Return before touching
+        // SelectedRelay — OnSelectedRelayChanged + the NavigateLeftRail call below
+        // would double-navigate.
+        if (_navigationService.ActiveLeftRailTarget.CurrentValue is LeftRailTarget.RelayTarget active
+            && active.RelayIdentityId == relayIdentityId)
+        {
+            _navigationService.ToggleChatsSidebar();
+            return;
+        }
+
         var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayIdentityId);
         SelectedRelay = match;
         _navigationService.NavigateLeftRail(LeftRailTarget.Relay(relayIdentityId));
+        _navigationService.SetChatsSidebarOpen(true);
     }
 
     /// <summary>
