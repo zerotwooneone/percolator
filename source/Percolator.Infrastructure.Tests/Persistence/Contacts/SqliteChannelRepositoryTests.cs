@@ -139,4 +139,40 @@ public class SqliteChannelRepositoryTests
         loaded!.Id.Should().Be(channelId);
         loaded.RemotePeerId.Should().Be(peerId);
     }
+
+    [Test]
+    public async Task SaveGroupAsync_InviteMember_RoundTrip_PreservesAvatar()
+    {
+        var channelId = ChannelId.New();
+        var adminId = Domain.Identities.PublicIdentityId.New();
+        var inviteeId = Domain.Identities.PublicIdentityId.New();
+        var now = DateTimeOffset.UtcNow;
+        var serializedRef = System.Linq.Enumerable.Range(1, 16).Select(i => (byte)i).ToArray();
+        var avatar = new GroupAvatarState.Custom(new EncryptedGroupAvatar(serializedRef, 12, "image/png", 32, 32));
+        var group = GroupChannel.Rehydrate(
+            channelId,
+            "General",
+            EpochNumber.Genesis,
+            now,
+            now,
+            new[] { new ChannelMember(adminId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, now)) },
+            avatar: avatar);
+        await _repository.SaveGroupAsync(group);
+
+        // The invite commit reloads the aggregate, mutates it, and re-saves.
+        var loaded = await _repository.GetGroupByIdAsync(channelId);
+        loaded!.InviteMember(adminId, inviteeId, ChannelRole.Member, new FixedTimeProvider { UtcNow = now });
+        await _repository.SaveGroupAsync(loaded);
+
+        var profile = await new SqlGroupProfileQueryService(_testDb.ContextFactory)
+            .GetGroupProfileAsync(channelId);
+        profile!.Avatar.Should().BeOfType<GroupAvatarState.Custom>();
+        ((GroupAvatarState.Custom)profile.Avatar).Avatar.SerializedReference.Should().Equal(serializedRef);
+    }
+
+    private sealed class FixedTimeProvider : Percolator.Domain.Common.IDateTimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; }
+        public long UtcNowUnixMs => UtcNow.ToUnixTimeMilliseconds();
+    }
 }

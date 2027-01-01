@@ -1537,6 +1537,43 @@ public sealed class GroupLifecycleServiceTests
         group.Avatar.Should().BeOfType<GroupAvatarState.None>();
     }
 
+    [Test]
+    public async Task InviteThenAccept_PreservesGroupAvatarAcrossEpochAdvances()
+    {
+        ConfigureAvatarUpload();
+        var createResult = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Avatar: new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png")));
+        createResult.IsSuccess.Should().BeTrue(createResult.Error.Description);
+        var channelId = createResult.Value!;
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.Custom>("genesis avatar persisted locally");
+
+        (await _sut.InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, _creatorId, _inviteeId)))
+            .IsSuccess.Should().BeTrue();
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.Custom>("AddPending must not wipe the group avatar");
+
+        // Invitee accepts — PromotePending advances the relay epoch and every
+        // member's device applies the snapshot (hydrate → Rebase → save).
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        await _invitationRepo.AddAsync(new PendingGroupInvitation(
+            _inviteeId, invitationId, channelId, "Team Alpha", _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 1,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!));
+        (await _sut.AcceptGroupInvitationAsync(new AcceptGroupInvitationCommand(invitationId, _inviteeId)))
+            .IsSuccess.Should().BeTrue();
+
+        (await _channelRepo.GetGroupByIdAsync(channelId))!.Avatar
+            .Should().BeOfType<GroupAvatarState.Custom>(
+                "a membership epoch advance must not wipe the group avatar");
+    }
+
     private sealed class NoOpPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore
     {
         public Task<Percolator.Domain.Identities.ValueObjects.IdentityKey?> GetPinnedKeyAsync(
