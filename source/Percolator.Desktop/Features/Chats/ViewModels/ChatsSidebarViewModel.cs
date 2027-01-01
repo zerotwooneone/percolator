@@ -12,7 +12,9 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
+using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Behaviors;
 using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Navigation;
@@ -27,6 +29,7 @@ using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Identities;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -49,7 +52,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
     private readonly ObservableList<ConversationSummaryModel> _groupList = new();
-    private readonly HashSet<Guid> _groupAvatarFetches = new();
+    private readonly Dictionary<Guid, byte[]> _avatarCache = new();
     private readonly object _lock = new();
     private RelayChatOrderDto? _chatOrder;
 
@@ -102,6 +105,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IDesktopSettingsRepository settings,
         IInspectorActionService inspectorActions,
+        IEventSubscriber eventSubscriber,
         ILogger<ChatsSidebarViewModel> logger)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -113,6 +117,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var directView = _directList.CreateView(x => x);
@@ -167,6 +172,41 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
                 }
 
                 ApplySelectionFlags();
+            })
+            .AddTo(ref Bag);
+
+        eventSubscriber.ObserveEvent<GroupAvatarChangedApplicationEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    _avatarCache.Remove(evt.ChannelId.Value);
+                }
+            })
+            .AddTo(ref Bag);
+
+        // Remote avatar changes arrive via roster-sync rebase without a domain event —
+        // drop the cached bytes so the next refresh re-reads the blob.
+        eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    _avatarCache.Remove(evt.ChannelId.Value);
+                }
+            })
+            .AddTo(ref Bag);
+
+        _currentPersonaService.CurrentPersonaChanged
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(_ =>
+            {
+                lock (_lock)
+                {
+                    _avatarCache.Clear();
+                }
             })
             .AddTo(ref Bag);
     }
@@ -527,6 +567,19 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             // ConversationId is null for pending-outbound rows — key on the full identity tuple.
             ObservableListDiff.SyncInPlace(_directList, direct, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
             ObservableListDiff.SyncInPlace(_groupList, groups, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
+
+            // Bounded + persona-scoped: only keep cached avatar bytes for channels in
+            // the currently filtered group list.
+            var visibleChannelIds = groups.Where(c => c.ConversationId is { })
+                .Select(c => c.ConversationId!.Value.Value)
+                .ToHashSet();
+            foreach (var cachedId in _avatarCache.Keys.ToList())
+            {
+                if (!visibleChannelIds.Contains(cachedId))
+                {
+                    _avatarCache.Remove(cachedId);
+                }
+            }
         }
 
         DirectCount = direct.Count;
@@ -548,8 +601,15 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             {
                 continue;
             }
-            if (!_groupAvatarFetches.Add(channelId.Value))
+
+            byte[]? cached;
+            lock (_lock)
             {
+                _avatarCache.TryGetValue(channelId.Value, out cached);
+            }
+            if (cached is { Length: > 0 })
+            {
+                group.AvatarBytes = cached;
                 continue;
             }
 
@@ -560,6 +620,10 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
                     .ConfigureAwait(true);
                 if (bytes is { Length: > 0 })
                 {
+                    lock (_lock)
+                    {
+                        _avatarCache[channelId.Value] = bytes;
+                    }
                     group.AvatarBytes = bytes;
                 }
             }

@@ -1675,7 +1675,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         {
             foreach (var domainEvt in group.DomainEvents)
             {
-                if (domainEvt is IApplicationEvent appEvt)
+                var appEvt = domainEvt.ToApplicationEvent();
+                if (appEvt is not null)
                 {
                     await _eventPublisher.PublishAsync(appEvt, ct).ConfigureAwait(false);
                 }
