@@ -218,9 +218,9 @@ seconds**; sizes are bytes unless noted.
 | `POSTGRES__MAXPOOLSIZE` | no | `20` | Pool ceiling (H-4; see PgBouncer note) |
 | `POSTGRES__COMMANDTIMEOUT` | no | `30` | Command timeout, seconds |
 | `POSTGRES__CONNECTTIMEOUT` | no | `15` | Connect timeout, seconds |
-| `TRANSPORT__PORT` | yes | `5100` | gRPC TLS 1.3/HTTP-2 TCP listener |
+| `TRANSPORT__PORT` | yes | `5100` | gRPC TLS 1.3/HTTP-2 TCP listener — **container-internal, fixed**: under docker compose the publish mapping assumes 5100; remap the host side via `RELAY_TRANSPORT_PORT`, never this key |
 | `TRANSPORT__BINDADDRESS` | yes | `0.0.0.0` | Bind address (`ServeBindEndpoint`) |
-| `STUN__PORT` | yes | `3478` | UDP STUN binding responder |
+| `STUN__PORT` | yes | `3478` | UDP STUN binding responder — **container-internal, fixed**: remap the host side via `RELAY_STUN_PORT`, never this key |
 | `SECRETS__SIGNINGPRIVATEKEYFILE` | yes | `/run/secrets/relay_signing_private_key` | Ed25519 signing private key |
 | `SECRETS__SIGNINGPUBLICKEYFILE` | yes | `/run/secrets/relay_signing_public_key` | Ed25519 signing public key |
 | `SECRETS__SERVERSECRETPARAMSFILE` | yes | `/run/secrets/relay_server_secret_params` | zkgroup `ServerSecretParams` |
@@ -245,6 +245,11 @@ seconds**; sizes are bytes unless noted.
 | `LIMITS__KEEPALIVEPINGDELAY` | no | `30` | H-1 HTTP/2 keepalive, seconds |
 | `LIMITS__KEEPALIVEPINGTIMEOUT` | no | `20` | H-1 HTTP/2 keepalive, seconds |
 | `LIMITS__MAXRECEIVEMESSAGESIZE` | no | `4194304` | gRPC max message size |
+| `LIMITS__REQUESTHEADERSTIMEOUT` | no | `30` | H-1 Kestrel request-headers timeout, seconds |
+| `LIMITS__KEEPALIVETIMEOUT` | no | `130` | H-1 Kestrel keep-alive timeout, seconds |
+| `LIMITS__MAXREQUESTHEADERCOUNT` | no | `100` | H-1 Kestrel max request header count |
+| `LIMITS__MAXREQUESTHEADERSTOTALSIZE` | no | `32768` | H-1 Kestrel max request headers total size, bytes |
+| `LIMITS__TLSHANDSHAKETIMEOUT` | no | `10` | H-1 Kestrel TLS handshake timeout, seconds |
 | `DOTNET_GCHeapHardLimit` | no | `0x18000000` | ≈75–80% of container memory limit (H-3) |
 
 `POSTGRES__*` is the full group: `{HOST, PORT, DATABASE, USERNAME,
@@ -255,7 +260,9 @@ root vars = `{RELAYIDENTITYID, BLOBROOT, MIGRATIONPOLICY,
 REGISTRATIONSTRATEGY}`; `LIMITS__*` =
 `{MAXCONCURRENTCONNECTIONS, MAXSTREAMSPERCONNECTION,
 INITIALCONNECTIONWINDOWSIZE, INITIALSTREAMWINDOWSIZE, KEEPALIVEPINGDELAY,
-KEEPALIVEPINGTIMEOUT, MAXRECEIVEMESSAGESIZE}`; `POLICY__*` =
+KEEPALIVEPINGTIMEOUT, MAXRECEIVEMESSAGESIZE, REQUESTHEADERSTIMEOUT,
+KEEPALIVETIMEOUT, MAXREQUESTHEADERCOUNT, MAXREQUESTHEADERSTOTALSIZE,
+TLSHANDSHAKETIMEOUT}`; `POLICY__*` =
 `{MAXMAILBOXES, MAXMAILBOXBYTES, ENVELOPETTL, MAXPENDINGREGISTRATIONS,
 PENDINGREGISTRATIONTTL}`; `BLOBS__*` =
 `{MAXQUOTABYTES, TTL}`.
