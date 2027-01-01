@@ -44,6 +44,7 @@ public sealed class ConversationStateService : IConversationStateService
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IGroupAvatarCache _groupAvatarCache;
     private readonly IConversationMuteStateService _muteState;
+    private readonly IConversationPinStateService _pinState;
     private readonly ILogger<ConversationStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -68,6 +69,7 @@ public sealed class ConversationStateService : IConversationStateService
         IPersonaAvatarCache avatarCache,
         IGroupAvatarCache groupAvatarCache,
         IConversationMuteStateService muteState,
+        IConversationPinStateService pinState,
         IEventSubscriber eventSubscriber,
         ILogger<ConversationStateService> logger,
         TimeProvider timeProvider)
@@ -79,6 +81,7 @@ public sealed class ConversationStateService : IConversationStateService
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _groupAvatarCache = groupAvatarCache ?? throw new ArgumentNullException(nameof(groupAvatarCache));
         _muteState = muteState ?? throw new ArgumentNullException(nameof(muteState));
+        _pinState = pinState ?? throw new ArgumentNullException(nameof(pinState));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -103,6 +106,30 @@ public sealed class ConversationStateService : IConversationStateService
                     {
                         match.IsMuted = evt.State.IsMutedAt(_timeProvider.GetUtcNow());
                     }
+                }
+            }))
+            .AddTo(ref _bag);
+
+        // Pin changes funnel through ConversationPinChanged the same way — flip the flag,
+        // then re-sort in place so ObservableListDiff emits the Move for the row's new rank.
+        pinState.ConversationPinChanged
+            .Subscribe(evt => OnUiThread.Post(() =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || evt.OwnerId != _activePersonaId)
+                    {
+                        return;
+                    }
+
+                    var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId);
+                    if (match == null)
+                    {
+                        return;
+                    }
+
+                    match.IsPinned = evt.IsPinned;
+                    SortInPlace(_conversationsList);
                 }
             }))
             .AddTo(ref _bag);
@@ -437,7 +464,7 @@ public sealed class ConversationStateService : IConversationStateService
 
             try
             {
-                var (conversations, profiles, avatarByPeer, mutedChannels) =
+                var (conversations, profiles, avatarByPeer, mutedChannels, pinnedChannels) =
                     await OffUiThread.RunAsync(t => FetchConversationsAsync(personaId, t), linkedCts.Token)
                         .ConfigureAwait(false);
 
@@ -472,8 +499,14 @@ public sealed class ConversationStateService : IConversationStateService
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
                                 avatarHash: conv.AvatarHash,
                                 avatarBytes: avatarByPeer.GetValueOrDefault(peerId),
-                                isMuted: mutedChannels.Contains(conv.ChannelId)));
+                                isMuted: mutedChannels.Contains(conv.ChannelId),
+                                isPinned: pinnedChannels.Contains(conv.ChannelId)));
                         }
+
+                        // Canonical ordering lives here ([UISS-011]): pinned first, then
+                        // recency — SyncInPlace emits Moves so the sidebar re-sorts live.
+                        SortModels(desired);
+
                         ObservableListDiff.SyncInPlace(
                             _conversationsList,
                             desired,
@@ -489,6 +522,7 @@ public sealed class ConversationStateService : IConversationStateService
                                 existing.IsPendingOutbound = wanted.IsPendingOutbound;
                                 existing.DeliveryStatus = wanted.DeliveryStatus;
                                 existing.IsMuted = wanted.IsMuted;
+                                existing.IsPinned = wanted.IsPinned;
                             });
 
                         return true;
@@ -521,7 +555,8 @@ public sealed class ConversationStateService : IConversationStateService
     private async Task<(IReadOnlyList<ConversationSummaryReadModel> Conversations,
                         IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> Profiles,
                         Dictionary<PublicIdentityId, byte[]?> Avatars,
-                        HashSet<ChannelId> MutedChannels)> FetchConversationsAsync(
+                        HashSet<ChannelId> MutedChannels,
+                        HashSet<ChannelId> PinnedChannels)> FetchConversationsAsync(
         PublicIdentityId personaId,
         CancellationToken ct)
     {
@@ -563,6 +598,7 @@ public sealed class ConversationStateService : IConversationStateService
         }
 
         var mutedChannels = new HashSet<ChannelId>();
+        var pinnedChannels = new HashSet<ChannelId>();
         var nowUtc = _timeProvider.GetUtcNow();
         foreach (var conv in conversations)
         {
@@ -570,9 +606,29 @@ public sealed class ConversationStateService : IConversationStateService
             {
                 mutedChannels.Add(conv.ChannelId);
             }
+
+            if (await _pinState.IsPinnedAsync(personaId, conv.ChannelId, ct).ConfigureAwait(false))
+            {
+                pinnedChannels.Add(conv.ChannelId);
+            }
         }
 
-        return (conversations, profiles, avatarByPeer, mutedChannels);
+        return (conversations, profiles, avatarByPeer, mutedChannels, pinnedChannels);
+    }
+
+    /// <summary>Canonical ordering: pinned first, then most recent activity ([UISS-011]).</summary>
+    private static void SortModels(List<ConversationSummaryModel> models) =>
+        models.Sort(static (a, b) =>
+        {
+            var pin = b.IsPinned.CompareTo(a.IsPinned);
+            return pin != 0 ? pin : b.LastActivityUtc.CompareTo(a.LastActivityUtc);
+        });
+
+    private static void SortInPlace(ObservableList<ConversationSummaryModel> list)
+    {
+        var sorted = list.ToList();
+        SortModels(sorted);
+        ObservableListDiff.SyncInPlace(list, sorted, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
     }
 
     private void TriggerReload(PublicIdentityId personaId)

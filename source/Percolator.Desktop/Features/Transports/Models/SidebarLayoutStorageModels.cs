@@ -31,20 +31,9 @@ public sealed record RelayRailSlotDto(
 /// <summary>Root JSON document for a persona's Left-Rail layout.</summary>
 public sealed record PersonaRelayLayoutDto(IReadOnlyList<RelayRailSlotDto> Slots);
 
-/// <summary>
-/// JSON-serialized per-section conversation ordering for one
-/// (persona, relay) pair on the Right Sidebar.
-/// </summary>
-public sealed record RelayChatOrderDto(
-    IReadOnlyList<Guid> DirectChannelIds,
-    IReadOnlyList<Guid> GroupChannelIds);
-
 /// <summary>Vault app-setting key builders for sidebar layout persistence.</summary>
 public static class SidebarLayoutKeys
 {
     public static string Relays(PublicIdentityId personaId) =>
         $"Sidebar.Relays.{personaId.Value:N}";
-
-    public static string Chats(PublicIdentityId personaId, PublicIdentityId relayIdentityId) =>
-        $"Sidebar.Chats.{personaId.Value:N}.{relayIdentityId.Value:N}";
 }

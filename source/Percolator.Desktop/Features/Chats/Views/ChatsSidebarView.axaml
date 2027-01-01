@@ -6,14 +6,13 @@
              xmlns:m="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
-             xmlns:behaviors="using:Percolator.Desktop.Common.Behaviors"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatsSidebarView"
              x:DataType="vm:ChatsSidebarViewModel">
 
     <Border Background="{DynamicResource LayerFillColorAltBrush}"
             BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,0,1,0">
-        <Grid RowDefinitions="Auto,*">
+        <Grid RowDefinitions="Auto,Auto,*">
 
             <!-- Section Header: relay name or shell title; Quick-Switcher entry when idle -->
             <Border Grid.Row="0"
@@ -50,59 +49,87 @@
                 </Grid>
             </Border>
 
-            <!-- Unified scroll surface: collapsible sections over an ItemsRepeater ([VIEW-005]). -->
-            <ScrollViewer Grid.Row="1"
-                          VerticalScrollBarVisibility="Auto"
-                          IsVisible="{Binding HasSelectedRelay}">
-                <StackPanel>
-
-                    <!-- DIRECT MESSAGES -->
-                    <Grid ColumnDefinitions="*,Auto" Margin="12,10,8,0">
-                        <ToggleButton Grid.Column="0"
-                                      Classes="section-toggle"
-                                      HorizontalContentAlignment="Left"
-                                      IsChecked="{Binding IsDirectSectionExpanded, Mode=TwoWay}">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <ui:FASymbolIcon Symbol="ChevronRight" FontSize="10"
-                                                 VerticalAlignment="Center"
-                                                 IsVisible="{Binding !IsDirectSectionExpanded}" />
-                                <ui:FASymbolIcon Symbol="ChevronDown" FontSize="10"
-                                                 VerticalAlignment="Center"
-                                                 IsVisible="{Binding IsDirectSectionExpanded}" />
-                                <TextBlock Text="DIRECT MESSAGES"
-                                           Theme="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                           VerticalAlignment="Center" />
-                            </StackPanel>
+            <!-- Filter + action row: All / Direct / Groups icon filters, then add actions -->
+            <Border Grid.Row="1"
+                    IsVisible="{Binding HasSelectedRelay}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="0,0,0,1">
+                <Grid ColumnDefinitions="*,Auto" Margin="8,4">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
+                        <ToggleButton Classes="subtle"
+                                      Padding="6,2"
+                                      ToolTip.Tip="All conversations"
+                                      IsChecked="{Binding IsFilterAll, Mode=OneWay}"
+                                      Command="{Binding SetFilterCommand}"
+                                      CommandParameter="{x:Static m:ConversationListFilter.All}">
+                            <controls:NerdIcon GlyphType="FormatListBulleted" FontSize="12" />
                         </ToggleButton>
-                        <Button Grid.Column="1"
-                                Classes="subtle"
+                        <ToggleButton Classes="subtle"
+                                      Padding="6,2"
+                                      ToolTip.Tip="Direct messages only"
+                                      IsChecked="{Binding IsFilterDirect, Mode=OneWay}"
+                                      Command="{Binding SetFilterCommand}"
+                                      CommandParameter="{x:Static m:ConversationListFilter.Direct}">
+                            <controls:NerdIcon GlyphType="Account" FontSize="12" />
+                        </ToggleButton>
+                        <ToggleButton Classes="subtle"
+                                      Padding="6,2"
+                                      ToolTip.Tip="Groups only"
+                                      IsChecked="{Binding IsFilterGroups, Mode=OneWay}"
+                                      Command="{Binding SetFilterCommand}"
+                                      CommandParameter="{x:Static m:ConversationListFilter.Groups}">
+                            <controls:NerdIcon GlyphType="AccountGroup" FontSize="12" />
+                        </ToggleButton>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                        <Button Classes="subtle"
                                 Padding="6,2"
                                 ToolTip.Tip="Add connection"
                                 Command="{Binding OpenConnectOnRelayCommand}">
                             <ui:FASymbolIcon Symbol="Add" FontSize="12" />
                         </Button>
-                    </Grid>
+                        <Button Classes="subtle"
+                                Padding="6,2"
+                                ToolTip.Tip="Create group"
+                                Command="{Binding OpenCreateGroupOnRelayCommand}">
+                            <controls:NerdIcon GlyphType="AccountGroup" FontSize="12" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
 
-                    <ItemsControl ItemsSource="{Binding DirectConversations}"
-                                   IsVisible="{Binding IsDirectSectionExpanded}">
+            <!-- Unified list: direct + group rows in canonical pinned/recency order ([VIEW-005]). -->
+            <ScrollViewer Grid.Row="2"
+                          VerticalScrollBarVisibility="Auto"
+                          IsVisible="{Binding HasSelectedRelay}">
+                <StackPanel>
+                    <ItemsControl ItemsSource="{Binding FilteredConversations}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="m:ConversationSummaryModel">
                                 <Button Classes="conversation-row" Classes.selected="{Binding IsSelected}"
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Stretch"
                                         Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).SelectConversationCommand}"
-                                        CommandParameter="{Binding}"
-                                        behaviors:SidebarDragDropBehavior.IsDragSource="True"
-                                        behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
-                                        behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
+                                        CommandParameter="{Binding}">
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
                                         <Grid.ContextFlyout>
                                             <MenuFlyout>
+                                                <MenuItem Header="Pin"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationPinCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding !IsPinned}" />
+                                                <MenuItem Header="Unpin"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationPinCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsPinned}" />
                                                 <MenuItem Header="Contact Info"
                                                           Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).OpenConversationInspectorCommand}"
                                                           CommandParameter="{Binding}"
-                                                          IsVisible="{Binding !IsPendingOutbound}" />
+                                                          IsVisible="{Binding IsDirect}" />
+                                                <MenuItem Header="Group Info"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).OpenConversationInspectorCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsGroup}" />
                                                 <MenuItem Header="Mute Notifications"
                                                           Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
                                                           CommandParameter="{Binding}"
@@ -118,28 +145,53 @@
                                                 <Separator />
                                                 <MenuItem Header="Delete Contact"
                                                           Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).DeletePeerCommand}"
-                                                          CommandParameter="{Binding}" />
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsDirect}" />
+                                                <MenuItem Header="Leave Group"
+                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).LeaveGroupCommand}"
+                                                          CommandParameter="{Binding}"
+                                                          IsVisible="{Binding IsGroup}" />
                                             </MenuFlyout>
                                         </Grid.ContextFlyout>
-                                        <!-- Avatar / Route indicator -->
-                                        <controls:PeerAvatar Grid.Column="0"
-                                                             DisplayName="{Binding DisplayName}"
-                                                             IdentityKeyHex="{Binding PeerOrGroupId.Value}"
-                                                             AvatarBytes="{Binding AvatarBytes}"
-                                                             AvatarSize="36"
-                                                             ShowPresence="False"
-                                                             Margin="0,0,8,0" />
+                                        <!-- Avatar with group badge -->
+                                        <Grid Grid.Column="0" Margin="0,0,8,0" Width="36" Height="36">
+                                            <controls:PeerAvatar DisplayName="{Binding DisplayName}"
+                                                                 IdentityKeyHex="{Binding PeerOrGroupId.Value}"
+                                                                 AvatarBytes="{Binding AvatarBytes}"
+                                                                 AvatarSize="36"
+                                                                 ShowPresence="False" />
+                                            <Border HorizontalAlignment="Right"
+                                                    VerticalAlignment="Bottom"
+                                                    Background="{DynamicResource LayerFillColorAltBrush}"
+                                                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="6"
+                                                    Padding="1"
+                                                    IsVisible="{Binding IsGroup}">
+                                                <controls:NerdIcon GlyphType="AccountGroup"
+                                                                   FontSize="9"
+                                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                        </Grid>
 
-                                        <!-- Name, Snippet & Pending status -->
+                                        <!-- Name, pin, snippet & pending status -->
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <Grid ColumnDefinitions="*,Auto">
+                                            <Grid ColumnDefinitions="*,Auto,Auto">
                                                 <TextBlock Grid.Column="0"
                                                            Text="{Binding DisplayName}"
                                                            Theme="{StaticResource BodyStrongTextBlockStyle}"
                                                            TextTrimming="CharacterEllipsis" />
 
+                                                <controls:NerdIcon Grid.Column="1"
+                                                                   GlyphType="Pin"
+                                                                   FontSize="10"
+                                                                   VerticalAlignment="Center"
+                                                                   Margin="4,0,0,0"
+                                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                                   IsVisible="{Binding IsPinned}" />
+
                                                 <!-- Pending pill -->
-                                                <Border Grid.Column="1"
+                                                <Border Grid.Column="2"
                                                         Background="{DynamicResource SystemFillColorCautionBrush}"
                                                         CornerRadius="4"
                                                         Padding="4,1"
@@ -182,126 +234,17 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBlock Text="No direct messages on this relay."
+                    <TextBlock Text="{Binding EmptyStateText}"
                                Theme="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                Margin="16,6,0,6"
-                               IsVisible="{Binding !HasDirectConversations}" />
-
-                    <!-- GROUPS -->
-                    <Grid ColumnDefinitions="*,Auto" Margin="12,10,8,0">
-                        <ToggleButton Grid.Column="0"
-                                      Classes="section-toggle"
-                                      HorizontalContentAlignment="Left"
-                                      IsChecked="{Binding IsGroupsSectionExpanded, Mode=TwoWay}">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <ui:FASymbolIcon Symbol="ChevronRight" FontSize="10"
-                                                 VerticalAlignment="Center"
-                                                 IsVisible="{Binding !IsGroupsSectionExpanded}" />
-                                <ui:FASymbolIcon Symbol="ChevronDown" FontSize="10"
-                                                 VerticalAlignment="Center"
-                                                 IsVisible="{Binding IsGroupsSectionExpanded}" />
-                                <TextBlock Text="GROUPS"
-                                           Theme="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                           VerticalAlignment="Center" />
-                            </StackPanel>
-                        </ToggleButton>
-                        <Button Grid.Column="1"
-                                Classes="subtle"
-                                Padding="6,2"
-                                ToolTip.Tip="Create group"
-                                Command="{Binding OpenCreateGroupOnRelayCommand}">
-                            <ui:FASymbolIcon Symbol="Add" FontSize="12" />
-                        </Button>
-                    </Grid>
-
-                    <ItemsControl ItemsSource="{Binding GroupConversations}"
-                                   IsVisible="{Binding IsGroupsSectionExpanded}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="m:ConversationSummaryModel">
-                                <Button Classes="conversation-row" Classes.selected="{Binding IsSelected}"
-                                        HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Stretch"
-                                        Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).SelectConversationCommand}"
-                                        CommandParameter="{Binding}"
-                                        behaviors:SidebarDragDropBehavior.IsDragSource="True"
-                                        behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
-                                        behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
-                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
-                                        <Grid.ContextFlyout>
-                                            <MenuFlyout>
-                                                <MenuItem Header="Group Info"
-                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).OpenConversationInspectorCommand}"
-                                                          CommandParameter="{Binding}" />
-                                                <MenuItem Header="Mute Notifications"
-                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
-                                                          CommandParameter="{Binding}"
-                                                          IsVisible="{Binding !IsMuted}" />
-                                                <MenuItem Header="Unmute Notifications"
-                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ToggleConversationMuteCommand}"
-                                                          CommandParameter="{Binding}"
-                                                          IsVisible="{Binding IsMuted}" />
-                                                <MenuItem Header="Clear History"
-                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).ClearConversationHistoryCommand}"
-                                                          CommandParameter="{Binding}" />
-                                                <Separator />
-                                                <MenuItem Header="Leave Group"
-                                                          Command="{Binding $parent[UserControl].((vm:ChatsSidebarViewModel)DataContext).LeaveGroupCommand}"
-                                                          CommandParameter="{Binding}" />
-                                            </MenuFlyout>
-                                        </Grid.ContextFlyout>
-                                        <controls:PeerAvatar Grid.Column="0"
-                                                             DisplayName="{Binding DisplayName}"
-                                                             IdentityKeyHex="{Binding PeerOrGroupId.Value}"
-                                                             AvatarBytes="{Binding AvatarBytes}"
-                                                             AvatarSize="36"
-                                                             ShowPresence="False"
-                                                             Margin="0,0,8,0" />
-
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock Text="{Binding DisplayName}"
-                                                       Theme="{StaticResource BodyStrongTextBlockStyle}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding LastMessageSnippet}"
-                                                       Theme="{StaticResource CaptionTextBlockStyle}"
-                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                                       FontFamily="{DynamicResource ChatGlyphFallbackFamily}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-
-                                        <Border Grid.Column="2"
-                                                Background="{DynamicResource SystemFillColorCriticalBrush}"
-                                                CornerRadius="8"
-                                                MinHeight="16" MinWidth="16"
-                                                Padding="4,1"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Center"
-                                                Margin="4,0,0,0"
-                                                IsVisible="{Binding HasUnread}">
-                                            <TextBlock Text="{Binding UnreadCount}"
-                                                       FontSize="10"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="White"
-                                                       HorizontalAlignment="Center"
-                                                       VerticalAlignment="Center" />
-                                        </Border>
-                                    </Grid>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-
-                    <TextBlock Text="No groups on this relay."
-                               Theme="{StaticResource CaptionTextBlockStyle}"
-                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                               Margin="16,6,0,6"
-                               IsVisible="{Binding !HasGroupConversations}" />
+                               IsVisible="{Binding !HasAnyConversations}" />
                 </StackPanel>
             </ScrollViewer>
 
             <!-- Zero-relay onboarding state -->
             <StackPanel Grid.Row="1"
+                        Grid.RowSpan="2"
                         Spacing="6"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"

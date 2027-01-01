@@ -40,7 +40,9 @@ public sealed class ConversationStateServiceTests
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private Mock<IGroupAvatarCache> _groupAvatarCacheMock = null!;
     private Mock<IConversationMuteStateService> _muteStateMock = null!;
+    private Mock<IConversationPinStateService> _pinStateMock = null!;
     private Subject<ConversationMuteChanged> _muteChanged = null!;
+    private Subject<ConversationPinChanged> _pinChanged = null!;
     private ServiceProvider _serviceProvider = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
@@ -74,6 +76,16 @@ public sealed class ConversationStateServiceTests
             .Setup(m => m.IsMutedAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<ChannelId>(),
                 It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _pinStateMock = new Mock<IConversationPinStateService>();
+        _pinChanged = new Subject<ConversationPinChanged>();
+        _pinStateMock
+            .SetupGet(p => p.ConversationPinChanged)
+            .Returns(_pinChanged);
+        _pinStateMock
+            .Setup(p => p.IsPinnedAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<ChannelId>(),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         _serviceProvider = new ServiceCollection()
             .AddSingleton(_peerProfileQueryMock.Object)
@@ -112,6 +124,7 @@ public sealed class ConversationStateServiceTests
     {
         _currentPersonaChanged.Dispose();
         _muteChanged.Dispose();
+        _pinChanged.Dispose();
         _eventBus.Dispose();
         _serviceProvider.Dispose();
     }
@@ -126,6 +139,7 @@ public sealed class ConversationStateServiceTests
             _avatarCacheMock.Object,
             _groupAvatarCacheMock.Object,
             _muteStateMock.Object,
+            _pinStateMock.Object,
             _eventBus,
             NullLogger<ConversationStateService>.Instance,
             _timeProvider);
@@ -140,17 +154,19 @@ public sealed class ConversationStateServiceTests
         var avatarCache = _avatarCacheMock.Object;
         var groupAvatarCache = _groupAvatarCacheMock.Object;
         var muteState = _muteStateMock.Object;
+        var pinState = _pinStateMock.Object;
 
-        Action act1 = () => new ConversationStateService(null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
-        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
-        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
-        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
-        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, groupAvatarCache, muteState, _eventBus, logger, _timeProvider);
-        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, _eventBus, logger, _timeProvider);
-        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, null!, logger, _timeProvider);
-        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, _eventBus, logger, null!);
-        Action act10 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, _eventBus, logger, _timeProvider);
-        Action act11 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, null!, _eventBus, logger, _timeProvider);
+        Action act1 = () => new ConversationStateService(null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, groupAvatarCache, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, groupAvatarCache, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, groupAvatarCache, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, pinState, null!, logger, _timeProvider);
+        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, pinState, _eventBus, logger, null!);
+        Action act10 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, muteState, pinState, _eventBus, logger, _timeProvider);
+        Action act11 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, null!, pinState, _eventBus, logger, _timeProvider);
+        Action act12 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, groupAvatarCache, muteState, null!, _eventBus, logger, _timeProvider);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -162,6 +178,7 @@ public sealed class ConversationStateServiceTests
         act9.Should().Throw<ArgumentNullException>();
         act10.Should().Throw<ArgumentNullException>();
         act11.Should().Throw<ArgumentNullException>();
+        act12.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
