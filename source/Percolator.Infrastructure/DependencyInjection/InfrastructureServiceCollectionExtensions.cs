@@ -99,6 +99,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<DeliveryCertificateProvider>();
         services.AddScoped<GroupSendEndorsementCoordinator>();
         services.AddSingleton<Percolator.Application.Ingress.DecryptionErrorReceiptRateLimiter>();
+        services.AddSingleton<Percolator.Application.Ingress.ShareBackRateLimiter>();
         services.AddSingleton<IUploadFormClient, GrpcUploadFormClient>();
         services.AddSingleton<IRelayDeliveryCertificateClient, GrpcRelayDeliveryCertificateClient>();
         services.AddSingleton<IRelayAnonymousPreKeyClient, GrpcRelayAnonymousPreKeyClient>();

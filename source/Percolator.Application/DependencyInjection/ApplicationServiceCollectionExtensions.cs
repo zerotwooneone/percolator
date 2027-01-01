@@ -42,6 +42,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<OutboundEgressPipeline>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddSingleton<DecryptionErrorReceiptRateLimiter>();
+        services.AddSingleton<ShareBackRateLimiter>();
 
         // Delivery
         services.AddScoped<OutboxWorker>();

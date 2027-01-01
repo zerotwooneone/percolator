@@ -130,6 +130,7 @@ public sealed class AppHostPipelineTests
             new FakeSessionWirePacker(),
             _payloadSender,
             new FakeInitialHandshakePayloadProvider(),
+            new ShareBackRateLimiter(_timeProvider),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<HandshakeResponder>.Instance);
 
         _pipeline = new InboundIngressPipeline(

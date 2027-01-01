@@ -54,6 +54,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly ISessionWirePacker _wirePacker;
     private readonly IPairwisePayloadSender _payloadSender;
     private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
+    private readonly ShareBackRateLimiter _shareBackRateLimiter;
     private readonly ILogger<HandshakeResponder> _logger;
 
     public HandshakeResponder(
@@ -78,6 +79,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         ISessionWirePacker wirePacker,
         IPairwisePayloadSender payloadSender,
         IInitialHandshakePayloadProvider initialPayloadProvider,
+        ShareBackRateLimiter shareBackRateLimiter,
         ILogger<HandshakeResponder> logger)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
@@ -101,6 +103,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
         _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
         _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
+        _shareBackRateLimiter = shareBackRateLimiter ?? throw new ArgumentNullException(nameof(shareBackRateLimiter));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -312,6 +315,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
         byte[]? decryptedToDispatch = null;
         var committedFreshPeerInitiation = false;
+        AppId? dispatchedAppId = null;
         var pairwiseLockId = pairwiseScopedId;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
@@ -736,6 +740,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 if (unpadded.Length > 0)
                 {
                     var appId = new AppId(unpadded[0]);
+                    dispatchedAppId = appId;
                     var appPayload = unpadded.AsMemory(1);
                     var appContext = new InboundPayloadContext(
                         channelId,
@@ -785,10 +790,14 @@ public sealed class HandshakeResponder : IHandshakeResponder
             }
         }
 
+        // SessionGreeting initiations are session-healing re-initiations, not genuine
+        // reconnects — share-backing them is a silent liveness oracle and heals nothing.
         if (committedFreshPeerInitiation &&
             provenance == InvitationProvenance.LiveDrain &&
             !isGroupCoMemberOnly &&
-            !envelope.GroupChannelId.HasValue)
+            !envelope.GroupChannelId.HasValue &&
+            dispatchedAppId is { } greetingAppId &&
+            greetingAppId != AppId.SessionGreeting)
         {
             await TryShareBackAsync(envelope, pairwiseScopedId, ct).ConfigureAwait(false);
         }
@@ -812,6 +821,11 @@ public sealed class HandshakeResponder : IHandshakeResponder
             var initialPayload = await _initialPayloadProvider
                 .CreateInitialPayloadAsync(envelope.RecipientIdentityId, channelId, ct).ConfigureAwait(false);
             if (!initialPayload.HasValue)
+            {
+                return;
+            }
+
+            if (!_shareBackRateLimiter.TryAcquire(envelope.RecipientIdentityId, envelope.SenderIdentityId))
             {
                 return;
             }
