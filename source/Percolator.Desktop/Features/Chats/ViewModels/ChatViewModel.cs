@@ -855,6 +855,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private void UpdateConversationMetadata()
     {
         var match = FindConversation();
+        ObserveMetadataSource(match);
         if (match != null)
         {
             ConversationTitle = match.DisplayName;
@@ -900,6 +901,41 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private ConversationSummaryModel? FindConversation() =>
         _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+
+    // In-place canonical mutations (SyncInPlace) don't emit ObserveChanged — subscribing
+    // to the matched model's own PropertyChanged keeps the header title/avatar live.
+    private ConversationSummaryModel? _metadataSource;
+
+    private void ObserveMetadataSource(ConversationSummaryModel? match)
+    {
+        if (ReferenceEquals(_metadataSource, match))
+        {
+            return;
+        }
+
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged -= OnMetadataSourcePropertyChanged;
+        }
+
+        _metadataSource = match;
+
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged += OnMetadataSourcePropertyChanged;
+        }
+    }
+
+    private void OnMetadataSourcePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ConversationSummaryModel.DisplayName)
+            or nameof(ConversationSummaryModel.AvatarBytes)
+            or nameof(ConversationSummaryModel.IsPendingOutbound)
+            or nameof(ConversationSummaryModel.DeliveryStatus))
+        {
+            UpdateConversationMetadata();
+        }
+    }
 
     /// <summary>
     /// DESK-12: loads the pin-store verification state for the remote peer so the
@@ -1660,6 +1696,12 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     protected override void DisposeCore()
     {
+        if (_metadataSource != null)
+        {
+            _metadataSource.PropertyChanged -= OnMetadataSourcePropertyChanged;
+            _metadataSource = null;
+        }
+
         Composer.MessageSent -= OnComposerMessageSent;
         Composer.TransfersChanged -= OnComposerTransfersChanged;
         Composer.ReviewSafetyNumberRequested -= OnComposerReviewSafetyNumber;

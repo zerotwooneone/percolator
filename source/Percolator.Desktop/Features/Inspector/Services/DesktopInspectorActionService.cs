@@ -107,8 +107,8 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
 
     public async Task<byte[]?> GetGroupAvatarBytesAsync(ChannelId channelId, CancellationToken ct = default) =>
         // The canonical fetch pipeline lives in the session-singleton GroupAvatarCache
-        // ([UISS-011]); no hint — callers here never carry the read model's hash.
-        await _groupAvatarCache.GetAvatarAsync(channelId, avatarHashHint: null, ct).ConfigureAwait(false);
+        // ([UISS-011]).
+        await _groupAvatarCache.GetAvatarAsync(channelId, ct).ConfigureAwait(false);
 
     public async Task<DomainResult> RenameGroupAsync(
         ChannelId channelId, PublicIdentityId actorId, string newTitle, CancellationToken ct = default)

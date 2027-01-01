@@ -497,7 +497,6 @@ public sealed class ConversationStateService : IConversationStateService
                                 unreadCount: conv.UnreadCount,
                                 isPendingOutbound: conv.IsPendingAcceptance,
                                 deliveryStatus: conv.IsPendingAcceptance ? ConversationDeliveryStatus.Pending : ConversationDeliveryStatus.Connected,
-                                avatarHash: conv.AvatarHash,
                                 avatarBytes: avatarByPeer.GetValueOrDefault(peerId),
                                 isMuted: mutedChannels.Contains(conv.ChannelId),
                                 isPinned: pinnedChannels.Contains(conv.ChannelId)));
@@ -514,7 +513,6 @@ public sealed class ConversationStateService : IConversationStateService
                             (existing, wanted) =>
                             {
                                 existing.DisplayName = wanted.DisplayName;
-                                existing.AvatarHash = wanted.AvatarHash;
                                 existing.AvatarBytes = wanted.AvatarBytes;
                                 existing.LastMessageSnippet = wanted.LastMessageSnippet;
                                 existing.LastActivityUtc = wanted.LastActivityUtc;
@@ -594,7 +592,7 @@ public sealed class ConversationStateService : IConversationStateService
         foreach (var conv in conversations.Where(c => c.Kind == ConversationChannelKind.Group))
         {
             avatarByPeer[new PublicIdentityId(conv.ChannelId.Value)] =
-                await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, conv.AvatarHash, ct).ConfigureAwait(false);
+                await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, ct).ConfigureAwait(false);
         }
 
         var mutedChannels = new HashSet<ChannelId>();

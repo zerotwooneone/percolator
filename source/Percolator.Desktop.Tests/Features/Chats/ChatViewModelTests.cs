@@ -552,6 +552,34 @@ public sealed class ChatViewModelTests
         vm.Composer.SendMessageCommand.CanExecute(null).Should().BeFalse();
     }
 
+    [Test]
+    public void InPlaceAvatarMutation_RefreshesHeaderAvatar()
+    {
+        // Canonical avatar updates mutate the shared ConversationSummaryModel in place
+        // (SyncInPlace) — no ObserveChanged fires, so the header must follow the model's
+        // own PropertyChanged. Regression: group avatar edits used to leave the header
+        // stale until the conversation was reopened.
+        var conv = new ConversationSummaryModel(
+            conversationId: _channelId,
+            peerOrGroupId: PublicIdentityId.New(),
+            displayName: "Team",
+            kind: ConversationChannelKind.Group,
+            relayId: null,
+            lastMessageSnippet: "",
+            lastActivityUtc: DateTimeOffset.UtcNow);
+        _conversationStateService.BackingList.Add(conv);
+
+        using var vm = CreateViewModel();
+        vm.ConversationAvatarBytes.Should().BeNull();
+
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        conv.AvatarBytes = png;
+        vm.ConversationAvatarBytes.Should().Equal(png);
+
+        conv.DisplayName = "Renamed Team";
+        vm.ConversationTitle.Should().Be("Renamed Team");
+    }
+
     private ChatMessageReadModel BuildMessage(
         PublicIdentityId authorId, DateTimeOffset timestampUtc, bool isTombstone = false, string content = "hello") =>
         new(

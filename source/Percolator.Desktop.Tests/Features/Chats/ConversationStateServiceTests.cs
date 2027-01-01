@@ -65,7 +65,7 @@ public sealed class ConversationStateServiceTests
         _groupAvatarCacheMock = new Mock<IGroupAvatarCache>();
         _groupAvatarCacheMock
             .Setup(c => c.GetAvatarAsync(
-                It.IsAny<ChannelId>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
         _muteStateMock = new Mock<IConversationMuteStateService>();
         _muteChanged = new Subject<ConversationMuteChanged>();
@@ -240,7 +240,7 @@ public sealed class ConversationStateServiceTests
             .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
         _groupAvatarCacheMock
-            .Setup(c => c.GetAvatarAsync(channelId, "abc123", It.IsAny<CancellationToken>()))
+            .Setup(c => c.GetAvatarAsync(channelId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(png);
 
         _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
@@ -249,10 +249,9 @@ public sealed class ConversationStateServiceTests
 
         var conv = service.Conversations.Should().ContainSingle().Subject;
         conv.Kind.Should().Be(ConversationChannelKind.Group);
-        conv.AvatarHash.Should().Be("abc123");
         conv.AvatarBytes.Should().Equal(png);
         _groupAvatarCacheMock.Verify(
-            c => c.GetAvatarAsync(channelId, "abc123", It.IsAny<CancellationToken>()),
+            c => c.GetAvatarAsync(channelId, It.IsAny<CancellationToken>()),
             Times.Once);
     }
 

@@ -32,9 +32,6 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     [ObservableProperty]
     private string _displayName;
 
-    [ObservableProperty]
-    private string? _avatarHash;
-
     /// <summary>Peer-published PNG avatar; null falls back to identicon rendering ([UISS-002]).</summary>
     [ObservableProperty]
     private byte[]? _avatarBytes;
@@ -88,7 +85,6 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         int unreadCount = 0,
         bool isPendingOutbound = false,
         ConversationDeliveryStatus deliveryStatus = ConversationDeliveryStatus.None,
-        string? avatarHash = null,
         byte[]? avatarBytes = null,
         bool isMuted = false,
         bool isPinned = false)
@@ -103,7 +99,6 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         _unreadCount = unreadCount;
         _isPendingOutbound = isPendingOutbound;
         _deliveryStatus = deliveryStatus;
-        _avatarHash = avatarHash;
         _avatarBytes = avatarBytes;
         _isMuted = isMuted;
         _isPinned = isPinned;
