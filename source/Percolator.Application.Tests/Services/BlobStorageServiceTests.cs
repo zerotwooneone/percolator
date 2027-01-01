@@ -154,6 +154,36 @@ public sealed class BlobStorageServiceTests
     }
 
     [Test]
+    public async Task UploadBlobAsync_RelativeUploadResultUri_StoresAbsoluteReferenceUri()
+    {
+        // The real relay answers UploadBlindBlob with a path-relative URI ("/blobs/{id}");
+        // the stored reference must canonicalize it against the anchor so download-side
+        // trusted-endpoint validation (UriKind.Absolute) does not reject it.
+        var channelId = ChannelId.New();
+        var creatorId = PublicIdentityId.New();
+
+        var groupChannel = GroupChannel.CreateGenesis(channelId, creatorId, "General", _timeProvider).Value!;
+        await _channelRepo.SaveGroupAsync(groupChannel);
+
+        var groupRelayUri = new Uri("percolator://grouprelay.example.com");
+        _relayResolver.SetRelay(channelId, RelayEndpoint.FromUri(groupRelayUri));
+        await SeedRelayRegistrationAsync(groupRelayUri, creatorId);
+
+        _relayBlobClient.NextUploadResultUri = "/blobs/deadbeef";
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        var result = await _service.UploadBlobAsync(request);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.Reference.RelayEndpointUri.Should().Be("percolator://grouprelay.example.com/blobs/deadbeef");
+    }
+
+    [Test]
     public async Task UploadBlobAsync_WhenUploadFormRequestFails_DoesNotUpload()
     {
         // Arrange
@@ -439,6 +469,7 @@ public sealed class BlobStorageServiceTests
         public readonly Dictionary<BlobId, byte[]> UploadedBlobs = [];
         public int DownloadCallCount { get; private set; }
         public UploadFormToken? LastUploadFormToken { get; private set; }
+        public string? NextUploadResultUri { get; set; }
 
         public ValueTask<DomainResult<string>> UploadBlobAsync(
             Uri relayUri,
@@ -453,7 +484,7 @@ public sealed class BlobStorageServiceTests
             using var ms = new MemoryStream();
             ciphertextStream.CopyTo(ms);
             UploadedBlobs[blobId] = ms.ToArray();
-            return ValueTask.FromResult(DomainResult<string>.Success(relayUri.ToString()));
+            return ValueTask.FromResult(DomainResult<string>.Success(NextUploadResultUri ?? relayUri.ToString()));
         }
 
         public ValueTask<DomainResult<Stream>> DownloadBlobAsync(

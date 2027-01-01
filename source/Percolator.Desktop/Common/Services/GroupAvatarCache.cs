@@ -66,6 +66,33 @@ public sealed class GroupAvatarCache : IGroupAvatarCache
             return null;
         }
 
+        // The relay advertises a path-relative blob URI ("/blobs/{id}"). Resolve it
+        // against the channel's own relay anchor: a path-only form can only ever
+        // dial the anchor itself, so it inherits the anchor's trust. Host-carrying
+        // relative forms ("//host/path") are rejected — they would let a peer
+        // redirect the dial off-anchor.
+        var effectiveReference = reference.Value;
+        if (!Uri.TryCreate(effectiveReference.RelayEndpointUri, UriKind.Absolute, out var dialUri))
+        {
+            var rawUri = effectiveReference.RelayEndpointUri;
+            if (profile.RelayEndpoint is not { } anchor
+                || rawUri is not { Length: > 1 }
+                || !rawUri.StartsWith('/')
+                || rawUri.StartsWith("//"))
+            {
+                return null;
+            }
+
+            dialUri = new Uri(anchor.ToUri(), rawUri);
+            if (!dialUri.Host.Equals(anchor.Host, StringComparison.OrdinalIgnoreCase)
+                || (anchor.Port.HasValue && dialUri.Port != anchor.Port.Value))
+            {
+                return null;
+            }
+
+            effectiveReference = effectiveReference with { RelayEndpointUri = dialUri.AbsoluteUri };
+        }
+
         // Peer-supplied blob endpoint: this fetch auto-fires in the background with zero
         // user interaction, so it fails closed — only the channel's relay or a
         // persona-linked relay may be dialed.
@@ -77,14 +104,14 @@ public sealed class GroupAvatarCache : IGroupAvatarCache
             .Select(e => e.Endpoint)
             .ToArray();
         if (TrustedEndpointValidator.Validate(
-                reference.Value.RelayEndpointUri ?? string.Empty, profile.RelayEndpoint, linkedRelays)
+                effectiveReference.RelayEndpointUri!, profile.RelayEndpoint, linkedRelays)
                 != EndpointValidationResult.AllowedTrusted)
         {
             return null;
         }
 
         var download = await scope.ServiceProvider.GetRequiredService<IBlobStorageService>()
-            .DownloadBlobAsync(new BlobDownloadRequest(reference.Value), ct: ct).ConfigureAwait(false);
+            .DownloadBlobAsync(new BlobDownloadRequest(effectiveReference), ct: ct).ConfigureAwait(false);
         if (download.IsFailure)
         {
             return null;
