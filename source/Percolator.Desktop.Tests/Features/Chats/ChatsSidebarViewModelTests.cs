@@ -154,7 +154,7 @@ public sealed class ChatsSidebarViewModelTests
 
         _fakeConversationService.BackingList.Add(new ConversationSummaryModel(
             ChannelId.New(), PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", now));
+            _relayId, "", now));
         _navigationService.NavigateLeftRail(LeftRailTarget.None);
 
         vm.HeaderTitle.Should().Be("Percolator");
@@ -174,16 +174,16 @@ public sealed class ChatsSidebarViewModelTests
 
         var directOnRelay = new ConversationSummaryModel(
             ChannelId.New(), PublicIdentityId.New(), "Charlie Relay", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", now);
+            _relayId, "", now);
         var groupOnRelay = new ConversationSummaryModel(
             ChannelId.New(), PublicIdentityId.New(), "Ops Group", ConversationChannelKind.Group,
-            ConversationRouteType.Relayed, _relayId, "", now);
+            _relayId, "", now);
         var directOnOtherRelay = new ConversationSummaryModel(
             ChannelId.New(), PublicIdentityId.New(), "Eve Other Relay", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, PublicIdentityId.New(), "", now);
+            PublicIdentityId.New(), "", now);
         var unrelayed = new ConversationSummaryModel(
             ChannelId.New(), PublicIdentityId.New(), "No Relay Peer", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, null, "", now);
+            null, "", now);
 
         _fakeConversationService.BackingList.Add(directOnRelay);
         _fakeConversationService.BackingList.Add(groupOnRelay);
@@ -224,7 +224,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var directConv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(directConv);
 
         _navigationService.NavigateToRelay(_relayId);
@@ -241,7 +241,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var directConv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(directConv);
 
         _navigationService.NavigateToRelay(_relayId);
@@ -276,7 +276,7 @@ public sealed class ChatsSidebarViewModelTests
 
     private static ConversationSummaryModel DirectOnRelay(ChannelId id, PublicIdentityId relayId, string name, DateTimeOffset lastActivityUtc) =>
         new(id, PublicIdentityId.New(), name, ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, relayId, "", lastActivityUtc);
+            relayId, "", lastActivityUtc);
 
     private static async Task WaitForOrderAsync(
         Func<IEnumerable<string>> actual, IReadOnlyList<string> expected)
@@ -356,7 +356,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var directConv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(directConv);
         _navigationService.NavigateToRelay(_relayId);
         _navigationService.SelectConversation(channelId);
@@ -382,7 +382,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var directConv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(directConv);
 
         _navigationService.NavigateToRelay(_relayId);
@@ -405,7 +405,7 @@ public sealed class ChatsSidebarViewModelTests
         var peerId = PublicIdentityId.New();
         var conv = new ConversationSummaryModel(
             channelId, peerId, "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(conv);
         _navigationService.NavigateToRelay(_relayId);
 
@@ -432,7 +432,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var conv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Team", ConversationChannelKind.Group,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _fakeConversationService.BackingList.Add(conv);
         _navigationService.NavigateToRelay(_relayId);
 
@@ -448,7 +448,7 @@ public sealed class ChatsSidebarViewModelTests
         using var vm = CreateViewModel();
         var conv = new ConversationSummaryModel(
             conversationId: null, PublicIdentityId.New(), "Pending", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow,
+            _relayId, "", DateTimeOffset.UtcNow,
             isPendingOutbound: true);
         _fakeConversationService.BackingList.Add(conv);
         _navigationService.NavigateToRelay(_relayId);
@@ -466,7 +466,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var conv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
 
         await vm.ToggleConversationMuteCommand.ExecuteAsync(conv);
         _muteStateMock.Verify(
@@ -489,7 +489,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var conv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _dialogServiceMock
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DialogResult.Primary);
@@ -508,7 +508,7 @@ public sealed class ChatsSidebarViewModelTests
         var channelId = ChannelId.New();
         var conv = new ConversationSummaryModel(
             channelId, PublicIdentityId.New(), "Team", ConversationChannelKind.Group,
-            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+            _relayId, "", DateTimeOffset.UtcNow);
         _dialogServiceMock
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DialogResult.Primary);

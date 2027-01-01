@@ -535,7 +535,6 @@ public sealed class ChatViewModelTests
             peerOrGroupId: targetPeer,
             displayName: "Charlie",
             kind: ConversationChannelKind.Direct,
-            routeType: ConversationRouteType.Relayed,
             relayId: null,
             lastMessageSnippet: "Waiting...",
             lastActivityUtc: DateTimeOffset.UtcNow,

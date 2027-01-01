@@ -133,9 +133,6 @@ public sealed partial class ChatViewModel : ViewModelBase
     private string _headerIdentityKeyHex = string.Empty;
 
     [ObservableProperty]
-    private ConversationRouteType _routeType = ConversationRouteType.Relayed;
-
-    [ObservableProperty]
     private bool _isPendingOutbound;
 
     [ObservableProperty]
@@ -207,8 +204,6 @@ public sealed partial class ChatViewModel : ViewModelBase
     /// <summary>Picker-factory seam shared with <see cref="ChatComposerViewModel"/> — the transcript
     /// host uses it for the bubble reaction picker (F1/F4).</summary>
     public Func<EmojiPickerViewModel> EmojiPickerViewModelFactory => _emojiPickerViewModelFactory;
-
-    public string RouteBadgeText => RouteType == ConversationRouteType.Relayed ? "Relayed" : RouteType.ToString();
 
     public ChatViewModel(
         ChannelId channelId,
@@ -863,13 +858,11 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (match != null)
         {
             ConversationTitle = match.DisplayName;
-            RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
             Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
             _remotePeerId = Is1To1Conversation ? match.PeerOrGroupId : null;
             ConversationAvatarBytes = match.AvatarBytes;
             HeaderIdentityKeyHex = (_remotePeerId is { } pid ? pid.Value : _channelId.Value).ToString("N");
-            OnPropertyChanged(nameof(RouteBadgeText));
             _ = RefreshSafetyNumberStateAsync(CancellationToken.None);
 
             // The open-time unread baseline for the transcript divider — captured before

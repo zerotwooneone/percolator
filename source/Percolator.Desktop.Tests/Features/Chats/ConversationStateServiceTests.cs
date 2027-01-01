@@ -471,7 +471,6 @@ public sealed class ConversationStateServiceTests
         service.Conversations.Should().ContainSingle(c => c.PeerOrGroupId == directPeer);
         var conv = service.Conversations.First(c => c.PeerOrGroupId == directPeer);
         conv.DisplayName.Should().Be("Charlie Direct");
-        conv.RouteType.Should().Be(ConversationRouteType.Relayed);
         conv.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Connected);
     }
 

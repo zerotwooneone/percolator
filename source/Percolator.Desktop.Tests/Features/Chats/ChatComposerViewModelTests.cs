@@ -220,7 +220,6 @@ public sealed class ChatComposerViewModelTests
             peerOrGroupId: _peerId,
             displayName: displayName,
             kind: ConversationChannelKind.Direct,
-            routeType: ConversationRouteType.Relayed,
             relayId: null,
             lastMessageSnippet: "…",
             lastActivityUtc: DateTimeOffset.UtcNow,

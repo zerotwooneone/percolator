@@ -314,7 +314,7 @@ public sealed class ProfileInspectorViewModelTests
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
         _conversations.BackingList.Add(new ConversationSummaryModel(
             ChannelId.New(), activePeer, "Bob", ConversationChannelKind.Direct,
-            ConversationRouteType.Relayed, relayId: null, lastMessageSnippet: "",
+            relayId: null, lastMessageSnippet: "",
             lastActivityUtc: DateTimeOffset.UtcNow, avatarBytes: png));
         _peerContactQueryMock
             .Setup(q => q.GetContactSummariesAsync(_personaId, It.IsAny<CancellationToken>()))
@@ -490,10 +490,10 @@ public sealed class ProfileInspectorViewModelTests
         var convA = ChannelId.New();
         var convB = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            convA, peerA, "A", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            convA, peerA, "A", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            convB, peerB, "B", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            convB, peerB, "B", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerA));
@@ -532,7 +532,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _actionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
@@ -551,7 +551,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -575,7 +575,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -603,7 +603,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
         _actionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
@@ -852,7 +852,7 @@ public sealed class ProfileInspectorViewModelTests
         var peerId = PublicIdentityId.New();
         var channelId = ChannelId.New();
         _conversations.BackingList.Add(new ConversationSummaryModel(
-            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            channelId, peerId, "Bob", ConversationChannelKind.Direct,
             null, "", DateTimeOffset.UtcNow));
 
         var muteApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
