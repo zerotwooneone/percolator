@@ -299,6 +299,9 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         var carolPairChannelId = ChannelId.DeterministicForDirect(alice.IdentityId, carol.IdentityId, relay.RelayIdentityId);
         await alice.WaitForChannelStatusAsync(carolPairChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
         await carol.WaitForChannelStatusAsync(carolChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        var aliceCarol = new DirectChatScenarioDriver(alice, carol, relay.Endpoint, relay.RelayIdentityId);
+        await aliceCarol.SendAndAwaitAsync(alice, "a-to-carol-after-approve").ConfigureAwait(false);
+        await aliceCarol.SendAndAwaitAsync(carol, "carol-to-a-after-approve").ConfigureAwait(false);
     }
 }
 ```
@@ -525,6 +528,8 @@ by the first). Assert observable captures: `_payloadSender.SentPayloads`
    - Assert: `result.IsSuccess.Should().BeTrue()`; `(await _sessionRepo.HasActiveSessionAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue()`.
 
 7. Existing co-member test (`ReceiveInvitationAsync_...` with `GroupChannelId = groupId`, ~:960): append `_payloadSender.SentPayloads.Should().BeEmpty();`.
+
+8. Existing `CompletePendingHandshakeAsync_MultiDeviceStranger_CompletesAllQuarantinedEnvelopes` (~:674): append `_payloadSender.SentPayloads.Should().BeEmpty();` — pins `InvitationProvenance.PendingApprovalCompletion` (the approval ceremony's share-back is owned by `InboundConnectionWorkflow.AcceptRequestAsync`; the responder must not double-send).
 
 **Verify:** `dotnet test Percolator.Application.Tests --filter "FullyQualifiedName~HandshakeServiceTests|FullyQualifiedName~AppHostPipelineTests"` — all green.
 
