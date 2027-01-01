@@ -17,13 +17,13 @@ cross-commit interactions remain visible.
 Produce a single shortlist of places a human must inspect. Format per entry:
 
 ```markdown
-- [blocker|high] `path/to/file.cs:LINE` — why it matters (<SPEC-ID> or correctness|concurrency|security).
+- [blocker|high|spec-gap|test-gap] `path/to/file.cs:LINE` — why it matters (<SPEC-ID> or correctness|concurrency|security). (Append `[pre-existing]` if adjacent to, not introduced by, the diff.)
   Check: <the specific question a human must answer>
-  Trigger: <caller + input that reaches it — required, proves reachability>
+  Trigger: <caller + input that reaches it — required for blocker/high, proves reachability>
 ```
 
-No per-slice summaries, no bookkeeping, no `medium`/`low` tier. Anything that cannot
-meet the severity rubric and `Trigger:` requirement is noise.
+No per-slice summaries, no bookkeeping, no `medium`/`low` tier. Reserve `blocker`/`high`
+strictly for live production code; never promote doc nits or test flakes to `high`.
 
 ## Workflow
 
@@ -85,15 +85,28 @@ slice's **Disproven** list with a one-line reason.
 ### Step 5 — Emit the shortlist
 Apply hard drop criteria to survivors:
 - No named spec/invariant ID **and** not a concrete `correctness`/`concurrency`/`security` bug → drop.
-- No articulable production `Trigger:` → drop.
+- No articulable production `Trigger:` (for `blocker`/`high`) → drop.
 - Superseded/fixed at `HEAD` → drop.
+- Pre-existing code adjacent to the diff: keep if security/blocker or newly duplicated and
+  tag `[pre-existing]`; otherwise drop.
 - Duplicate root cause → merge into one entry citing exemplar locations.
 
 **Severity rubric:**
-- `blocker`: reachable secret leak, privacy exposure, data loss, security-boundary breach,
-  or hard invariant violation on a live path.
-- `high`: hard invariant violation or concrete correctness/concurrency bug with a real
-  production trigger.
+- `blocker`: live production code — reachable secret leak, privacy exposure, data loss,
+  security-boundary breach, or hard invariant violation on a live path.
+- `high`: live production code — hard invariant violation or concrete
+  correctness/concurrency bug with a real production trigger.
+- `spec-gap`: QMS/register contradiction, dangling trace, under-spec, or over-spec
+  (never label `high`).
+- `test-gap`: harness drift, fake skipping real guards, or missing contract-parity
+  coverage that masks regressions (never label `high`).
+
+End the shortlist with a compact **Fix-Order Summary**:
+- **Tier 1 (Fix immediately):** Security, privacy, quota, and `blocker` items.
+- **Tier 2 (Fix before release):** Data integrity, concurrency, correctness, and ops items.
+- **Tier 3 (Follow-up / Hygiene):** `spec-gap`, `test-gap`, and low-blast-radius items.
+- **Human decisions needed:** Call out any item requiring a schema/migration choice or
+  architectural trade-off before an agent starts remediation.
 
 ## Layer Invariant Cards
 
