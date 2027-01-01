@@ -79,6 +79,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isChatsSidebarOpen = true;
 
+    // Set while a service-originated value is being applied to the bound property, so
+    // the On*Changed write-back doesn't echo it to the service (stale posted emissions
+    // would otherwise alternate the service state forever).
+    private bool _inspectorSyncInProgress;
+    private bool _chatsSidebarSyncInProgress;
+
     /// <summary>Header title for the active conversation; empty when none is selected.</summary>
     [ObservableProperty]
     private string _activeConversationTitle = string.Empty;
@@ -142,12 +148,26 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         _navigationService.IsInspectorOpen
             .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(isOpen => IsInspectorOpen = isOpen)
+            .Subscribe(isOpen =>
+            {
+                // Guard: mark service-originated writes so OnIsInspectorOpenChanged
+                // doesn't write back — a stale posted emission would otherwise
+                // re-trigger the service and ping-pong the state forever.
+                _inspectorSyncInProgress = true;
+                IsInspectorOpen = isOpen;
+                _inspectorSyncInProgress = false;
+            })
             .AddTo(ref Bag);
 
         _navigationService.IsChatsSidebarOpen
             .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(isOpen => IsChatsSidebarOpen = isOpen)
+            .Subscribe(isOpen =>
+            {
+                // Same re-entrancy guard as the inspector subscription.
+                _chatsSidebarSyncInProgress = true;
+                IsChatsSidebarOpen = isOpen;
+                _chatsSidebarSyncInProgress = false;
+            })
             .AddTo(ref Bag);
 
         _navigationService.SelectedConversationId
@@ -173,6 +193,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// two-way-bound property directly (pane drag, light-dismiss).</summary>
     partial void OnIsInspectorOpenChanged(bool value)
     {
+        if (_inspectorSyncInProgress)
+        {
+            return;
+        }
+
         if (_navigationService.IsInspectorOpen.CurrentValue != value)
         {
             _navigationService.ToggleInspector();
@@ -183,6 +208,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// two-way-bound property directly (pane drag, light-dismiss).</summary>
     partial void OnIsChatsSidebarOpenChanged(bool value)
     {
+        if (_chatsSidebarSyncInProgress)
+        {
+            return;
+        }
+
         if (_navigationService.IsChatsSidebarOpen.CurrentValue != value)
         {
             _navigationService.SetChatsSidebarOpen(value);
