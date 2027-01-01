@@ -178,6 +178,11 @@ public sealed class RelaySecretsOptions
         }
     }
 
+    /// <summary>Group/other permission bits rejected on Linux secret files (mirrors the bind-time gate in <c>SecretFileReader</c>).</summary>
+    private const UnixFileMode GroupOrOtherBits =
+        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
     private static byte[] ReadFileBytes(string path, string propertyName)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -185,9 +190,63 @@ public sealed class RelaySecretsOptions
             throw new InvalidOperationException($"RelaySecretsOptions.{propertyName} must be set.");
         }
 
+        FileStream stream;
         try
         {
-            return File.ReadAllBytes(path);
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new InvalidOperationException(
+                $"RelaySecretsOptions.{propertyName} file is missing or unreadable.", ex);
+        }
+
+        // Open-then-gate: inspect the mode on the live handle so a chmod/symlink
+        // swap between a bind-time check and this definitive load cannot smuggle a
+        // world-readable secret file through (the bind-time check in
+        // SecretFileReader is phase-1 only; AddConfigFileRelaySecrets callers may
+        // bypass it entirely).
+        if (OperatingSystem.IsLinux())
+        {
+            UnixFileMode mode;
+            try
+            {
+                mode = File.GetUnixFileMode(stream.SafeFileHandle);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                stream.Dispose();
+                throw new InvalidOperationException(
+                    $"RelaySecretsOptions.{propertyName} file mode could not be inspected.", ex);
+            }
+
+            if ((mode & GroupOrOtherBits) != 0)
+            {
+                stream.Dispose();
+                throw new InvalidOperationException(
+                    $"RelaySecretsOptions.{propertyName} file is group- or world-accessible " +
+                    "(mode & 0o077 != 0); restrict to 0400/0600.");
+            }
+        }
+
+        try
+        {
+            using (stream)
+            {
+                var bytes = new byte[stream.Length];
+                var offset = 0;
+                while (offset < bytes.Length)
+                {
+                    var read = stream.Read(bytes, offset, bytes.Length - offset);
+                    if (read == 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"RelaySecretsOptions.{propertyName} file changed size while reading.");
+                    }
+                    offset += read;
+                }
+                return bytes;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
