@@ -1209,3 +1209,68 @@ slices are merged below.
 - [high] `Percolator.Relay.Tests/ProgramSmokeTests.cs:126-138` — healthcheck test does a real TCP connect to hard-coded `127.0.0.1:5178` (canonical range — a parallel relay test could legitimately bind it).
   Check: use a probed/allocated port like the executable-lifecycle suite's `ProbeFreeTcpPort`.
   Trigger: anything listening on 5178 during the run → connect succeeds → test fails environment-dependently.
+
+## Implementation plan
+
+Tiers: **Tier 1** = the blocker; **Tier 2** = high-severity production-code
+findings; **Tier 3** = hygiene, QMS docs, and test/harness gaps.
+
+Most of Tier 1 and Tier 2 are unambiguous and safe for AI to fix in small,
+test-verified slices. Five items have real design/schema trade-offs where an
+AI guessing on its own could make a bad call — these need a human decision
+**before** the batch that contains them runs.
+
+### Decisions required up front
+
+1. **Postgres migration strategy** (`PercolatorRelayDbContextModelSnapshot.cs:19`)
+   - **Decide first:** still pre-production on Postgres → squash back to one
+     initial migration per `DEC-PG-SQUASHED-INITIAL-MIGRATION`; or live Postgres
+     DBs exist → update the DEC to allow incremental migrations.
+   - **Order matters:** resolve this **before** touching
+     `PendingMailboxRegistration` (#2), so a 4th migration isn't stacked onto a
+     broken snapshot.
+2. **ACI squat fix** (`AuthenticatedRelayEndpoint.cs:216`) — adding
+   `identity_key` to `PendingMailboxRegistration` touches Domain, both Sqlite &
+   Postgres schemas/migrations, and the shared contract tests.
+   - **Guardrail:** update both providers +
+     `PendingMailboxRegistrationContractTests` together — including
+     `DeleteByApplicantAsync` coverage from the test-gap list.
+3. **Consent/SSRF cluster** (`DesktopInspectorActionService.cs:125`,
+   `ChannelRelayLookup.cs:43`, `ChatViewModel.cs:1366`)
+   - **Guardrail:** fix all three in **one slice** behind a single parsed-`Uri`
+     (`Host` + `Port`) trusted-endpoint check — no ad-hoc substring checks.
+   - **Explicit rule for `GetGroupAvatarBytesAsync`:** it auto-fires in the
+     background with zero user interaction, so it must **fail closed**
+     (return `null` / fallback initials) when `RelayEndpointUri` is untrusted,
+     and cap the `MemoryStream` copy at the max avatar byte limit.
+4. **Transcript row committed before outbox** (`ChatService.cs:169-196`)
+   - **Guardrail:** do not just reorder two separate DB writes (swaps one race
+     for another). Either: (a) commit transcript row + `OutboxJob` in the same
+     atomic transaction, or (b) run pre-outbox validation (`RelayEndpoint`/
+     `RelayIdentityId`) *before* persisting the row.
+5. **RAM-only `_peerKeySeed` vs persisted `EphemeralSwarmPeerId`**
+   (`GrpcSwarmTrackerClient.cs:47`)
+   - **Decide first:** on restart/resume, **rotate `EphemeralSwarmPeerId`**
+     (simpler, preserves RAM-only ephemerality) or persist/derive the seed from
+     vault state?
+
+### Execution order
+
+| # | Batch | Contents | Blocked by |
+|---|-------|----------|------------|
+| 1 | **Unambiguous security & relay** | Consent/SSRF cluster in one slice (guardrail 3): `DesktopInspectorActionService.cs:125` (fail-closed + capped copy), `ChannelRelayLookup.cs:43`, `ChatViewModel.cs:1366`. Then: `PostgresEnvBinder.cs:122` (SslMode floor), `UnauthenticatedDeliveryEndpoint.cs:350` (pre-flight charge/commit), `AuthenticatedRelayEndpoint.cs:744` (blind or caller-only pair key), `SecretFileReader.cs:57` (gate the actual read path), `RelayOpsSummaryLogger.cs:87` (filter carve-out per Design.md) | — |
+| 2 | **Migrations + ACI squat** | Fix Postgres snapshot/migration chain per decision 1; then add `identity_key` to `PendingMailboxRegistration` across Domain + both providers + contract tests (guardrail 2, incl. `DeleteByApplicantAsync`) | Decision 1 |
+| 3 | **Desktop & chat correctness** | 4 cross-thread VM `Subscribe` sites (`ChatViewModel.cs:350`, `:330-347`, `ProfileInspectorViewModel.cs:155-172`, `ChatComposerViewModel.cs:202-211`); `ChatViewModel.cs:535` (below-window rows on history clear); `ChatsSidebarViewModel.cs:52` (avatar fetch-set invalidation); `ChatPayloadHandler.cs:961,970` (receipt sweep tie-breaker + publish event); `ChatService.cs:169-196` (guardrail 4) | — |
+| 4 | **File transfer** | `GrpcSwarmTrackerClient.cs:47` per decision 5; `FileTransferActionHandler.cs:710` (announce before persist); `:326` (remote blob cleanup on announce-fail) | Decision 5 |
+| 5 | **Hygiene, QMS docs & test/harness** | `ServeEnvBinder.cs:72-76` + `Deploy/README.md` + `.env.example` (document `LIMITS__*`); `docker-compose.yml:61-62` (port-key coherence); `RelayStartupWorkflow.cs:60,:44` (exit-code contract); `ChatComposer.axaml.cs:111-124` (IME guard); `ChatTranscriptView.axaml.cs:273-280` (prepend anchor); VM-002 imaging extraction (4 VM sites); `SystemRequirements.md:52`; `Relay/Design.md:20 vs :33` + `:22/:23`; `Application/Design.md` scope gaps; `FakeRelayMailboxCapabilityStore` quota enforcement + endpoint mapping coverage; tofu round-trip timeouts; `LiveMailboxPushTests` TOCTOU; `TestRelayServer` `StartHostedServicesStep`; `ServeCompositionTests` step order; `ProgramSmokeTests:5178` | — |
+
+**Execution rules:**
+- One batch = one or more small commits; each slice inside a batch is
+  self-contained and test-verified before moving on.
+- Batches 1–4 are sequential where they touch the same files (batch 2 follows
+  batch 1's `AuthenticatedRelayEndpoint` edits to avoid rebase churn).
+- Every fix that touches a spec-named invariant gets the spec updated in the
+  same commit if the DEC/INV text was stale (e.g. `Relay/Design.md` items).
+- Test/harness gaps (batch 5) may run in parallel with batches 1–4 — they touch
+  disjoint files except `PendingMailboxRegistrationContractTests`, which batch
+  2 owns.
