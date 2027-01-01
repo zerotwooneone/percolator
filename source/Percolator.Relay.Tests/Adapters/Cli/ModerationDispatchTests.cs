@@ -6,6 +6,7 @@ using Percolator.Application.Hosting;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Relay.Adapters.Cli;
 using Percolator.Relay.Domain;
 
@@ -20,7 +21,7 @@ public sealed class ModerationDispatchTests
         var relayId = PublicIdentityId.New();
         var pending = new List<PendingMailboxRegistration>
         {
-            new(relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UnixEpoch),
+            new(relayId, PublicIdentityId.New(), IdentityKey.FromBytes(new byte[32]), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UnixEpoch),
         };
         var service = new RecordingModerationService { PendingResult = pending };
         var dispatch = new ModerationDispatch(service);
