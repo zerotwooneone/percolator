@@ -102,6 +102,28 @@ public sealed class ChatService : IChatService
 
         uint? activeTimerSeconds = null;
         var directChannel = await _channelRepo.GetDirectByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
+        var groupChannel = directChannel?.RelayEndpoint == null
+            ? await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false)
+            : null;
+        if (directChannel is null && groupChannel is null)
+        {
+            return DomainResult<PayloadId>.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Target channel was not found."));
+        }
+
+        // Pre-outbox guard (mirrors PairwisePayloadSender Phase-1 / OutboundEgressPipeline
+        // Phase-3): fail before persisting the transcript row when the channel has no
+        // relay anchor, so an unsendable message never lands in the transcript.
+        var relayEndpoint = directChannel?.RelayEndpoint ?? groupChannel?.RelayEndpoint;
+        var relayIdentityId = directChannel?.RelayIdentityId ?? groupChannel?.RelayIdentityId;
+        if (relayEndpoint is null)
+        {
+            return DomainResult<PayloadId>.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
+        }
+        if (!relayIdentityId.HasValue)
+        {
+            return DomainResult<PayloadId>.Failure(new DomainError("MISSING_RELAY_IDENTITY", "Channel has no associated RelayIdentityId."));
+        }
+
         if (directChannel is not null)
         {
             activeTimerSeconds = directChannel.DisappearingMessageTimerSeconds;
@@ -123,30 +145,22 @@ public sealed class ChatService : IChatService
         }
         else
         {
-            var groupChannel = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
-            if (groupChannel is not null)
-            {
-                activeTimerSeconds = groupChannel.DisappearingMessageTimerSeconds;
-                var channelPayload = new ChannelPayload(
-                    payloadId,
-                    command.ChannelId,
-                    command.AuthorId,
-                    command.RecipientDeviceId,
-                    envelopeBytes,
-                    _timeProvider.UtcNow);
+            activeTimerSeconds = groupChannel!.DisappearingMessageTimerSeconds;
+            var channelPayload = new ChannelPayload(
+                payloadId,
+                command.ChannelId,
+                command.AuthorId,
+                command.RecipientDeviceId,
+                envelopeBytes,
+                _timeProvider.UtcNow);
 
-                var appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
-                if (appendResult.IsFailure)
-                {
-                    return DomainResult<PayloadId>.Failure(appendResult.Error);
-                }
-
-                await _channelRepo.SaveGroupAsync(groupChannel, ct).ConfigureAwait(false);
-            }
-            else
+            var appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
+            if (appendResult.IsFailure)
             {
-                return DomainResult<PayloadId>.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Target channel was not found."));
+                return DomainResult<PayloadId>.Failure(appendResult.Error);
             }
+
+            await _channelRepo.SaveGroupAsync(groupChannel, ct).ConfigureAwait(false);
         }
 
         ulong? expiresAtUnixMs = activeTimerSeconds.HasValue
@@ -280,6 +294,12 @@ public sealed class ChatService : IChatService
             return editResult;
         }
 
+        var anchorError = await EnsureRelayAnchorAsync(command.ChannelId, ct).ConfigureAwait(false);
+        if (anchorError is not null)
+        {
+            return anchorError.Value;
+        }
+
         await _chatRepo.UpdateAsync(message, ct).ConfigureAwait(false);
 
         var editDto = new MessageEditDto(
@@ -354,6 +374,12 @@ public sealed class ChatService : IChatService
         if (tombstoneResult.IsFailure)
         {
             return tombstoneResult;
+        }
+
+        var anchorError = await EnsureRelayAnchorAsync(command.ChannelId, ct).ConfigureAwait(false);
+        if (anchorError is not null)
+        {
+            return anchorError.Value;
         }
 
         await _chatRepo.UpdateAsync(message, ct).ConfigureAwait(false);
@@ -920,6 +946,28 @@ public sealed class ChatService : IChatService
     /// even for group sends, which only worked because the egress pipeline branches on
     /// <see cref="OutboundPayloadContext.RecipientIdentityId"/> instead.
     /// </summary>
+    // Pre-outbox relay-anchor validation (DEC-OUTBOX-FIRST): mirrors
+    // PairwisePayloadSender Phase-1 — direct channel endpoint first, group endpoint
+    // fallback — so a mutation never persists when delivery deterministically fails.
+    private async ValueTask<DomainResult?> EnsureRelayAnchorAsync(ChannelId channelId, CancellationToken ct)
+    {
+        var directChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        var groupChannel = directChannel?.RelayEndpoint == null
+            ? await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false)
+            : null;
+        var relayEndpoint = directChannel?.RelayEndpoint ?? groupChannel?.RelayEndpoint;
+        var relayIdentityId = directChannel?.RelayIdentityId ?? groupChannel?.RelayIdentityId;
+        if (relayEndpoint is null)
+        {
+            return DomainResult.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
+        }
+        if (!relayIdentityId.HasValue)
+        {
+            return DomainResult.Failure(new DomainError("MISSING_RELAY_IDENTITY", "Channel has no associated RelayIdentityId."));
+        }
+        return null;
+    }
+
     private async ValueTask<DeliveryRoute> ResolveDeliveryRouteAsync(
         ChannelId channelId,
         DeliveryRoute requestedRoute,

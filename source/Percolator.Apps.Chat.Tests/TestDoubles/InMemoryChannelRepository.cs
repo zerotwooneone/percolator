@@ -79,6 +79,7 @@ public sealed class InMemoryChannelRepository : IChannelRepository
             source.Payloads,
             source.RelayEndpoint,
             source.DisappearingMessageTimerSeconds,
+            relayIdentityId: source.RelayIdentityId,
             avatar: source.Avatar,
             description: source.Description);
     }

@@ -1328,7 +1328,7 @@ public class ChatPayloadHandlerTests
     [Test]
     public async Task HandleInboundAsync_ProfileCapability_WithoutSourceEndpoint_DoesNotUpdateChannelRelayEndpoint()
     {
-        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider, anchorRelay: false);
         await _channelRepo.SaveDirectAsync(channel);
 
         var profileKey = ProfileKey.Generate();
