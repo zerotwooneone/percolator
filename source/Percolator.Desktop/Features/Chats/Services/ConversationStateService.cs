@@ -106,6 +106,12 @@ public sealed class ConversationStateService : IConversationStateService
                     {
                         match.IsMuted = evt.State.IsMutedAt(_timeProvider.GetUtcNow());
                     }
+
+                    // Invalidate any in-flight fetch that read the pre-write setting (its
+                    // commit would silently revert this flip), then re-request a reload so
+                    // the canonical row converges on the persisted state.
+                    _loadGeneration++;
+                    TriggerReload(evt.OwnerId);
                 }
             }))
             .AddTo(ref _bag);
@@ -123,13 +129,17 @@ public sealed class ConversationStateService : IConversationStateService
                     }
 
                     var match = _conversationsList.FirstOrDefault(c => c.ConversationId == evt.ChannelId);
-                    if (match == null)
+                    if (match != null)
                     {
-                        return;
+                        match.IsPinned = evt.IsPinned;
+                        SortInPlace(_conversationsList);
                     }
 
-                    match.IsPinned = evt.IsPinned;
-                    SortInPlace(_conversationsList);
+                    // Invalidate any in-flight fetch that read the pre-write setting (its
+                    // commit would silently revert this flip), then re-request a reload so
+                    // the canonical row converges on the persisted state.
+                    _loadGeneration++;
+                    TriggerReload(evt.OwnerId);
                 }
             }))
             .AddTo(ref _bag);
@@ -589,27 +599,29 @@ public sealed class ConversationStateService : IConversationStateService
         // Group avatars ride the same pipeline ([UISS-011]): the hash-keyed cache makes
         // reloads cheap and SyncInPlace never wipes group AvatarBytes to null. Seeded
         // under the synthetic channel-id key the desired build resolves for groups.
-        foreach (var conv in conversations.Where(c => c.Kind == ConversationChannelKind.Group))
+        var groupConversations = conversations.Where(c => c.Kind == ConversationChannelKind.Group).ToList();
+        var groupAvatars = await Task.WhenAll(
+            groupConversations.Select(c => _groupAvatarCache.GetAvatarAsync(c.ChannelId, ct))).ConfigureAwait(false);
+        for (var i = 0; i < groupConversations.Count; i++)
         {
-            avatarByPeer[new PublicIdentityId(conv.ChannelId.Value)] =
-                await _groupAvatarCache.GetAvatarAsync(conv.ChannelId, ct).ConfigureAwait(false);
+            avatarByPeer[new PublicIdentityId(groupConversations[i].ChannelId.Value)] = groupAvatars[i];
         }
 
-        var mutedChannels = new HashSet<ChannelId>();
-        var pinnedChannels = new HashSet<ChannelId>();
         var nowUtc = _timeProvider.GetUtcNow();
-        foreach (var conv in conversations)
+        var muteResults = await Task.WhenAll(
+            conversations.Select(c => _muteState.IsMutedAsync(personaId, c.ChannelId, nowUtc, ct))).ConfigureAwait(false);
+        var mutedChannels = new HashSet<ChannelId>();
+        for (var i = 0; i < conversations.Count; i++)
         {
-            if (await _muteState.IsMutedAsync(personaId, conv.ChannelId, nowUtc, ct).ConfigureAwait(false))
+            if (muteResults[i])
             {
-                mutedChannels.Add(conv.ChannelId);
-            }
-
-            if (await _pinState.IsPinnedAsync(personaId, conv.ChannelId, ct).ConfigureAwait(false))
-            {
-                pinnedChannels.Add(conv.ChannelId);
+                mutedChannels.Add(conversations[i].ChannelId);
             }
         }
+
+        // The pin list is one JSON app-setting — a single read covers the whole projection.
+        var pinnedChannels = new HashSet<ChannelId>(
+            await _pinState.GetPinnedChannelsAsync(personaId, ct).ConfigureAwait(false));
 
         return (conversations, profiles, avatarByPeer, mutedChannels, pinnedChannels);
     }

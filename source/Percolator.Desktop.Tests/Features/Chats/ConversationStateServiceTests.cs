@@ -83,10 +83,10 @@ public sealed class ConversationStateServiceTests
             .SetupGet(p => p.ConversationPinChanged)
             .Returns(_pinChanged);
         _pinStateMock
-            .Setup(p => p.IsPinnedAsync(
-                It.IsAny<PublicIdentityId>(), It.IsAny<ChannelId>(),
+            .Setup(p => p.GetPinnedChannelsAsync(
+                It.IsAny<PublicIdentityId>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+            .ReturnsAsync(new HashSet<ChannelId>());
         _serviceProvider = new ServiceCollection()
             .AddSingleton(_peerProfileQueryMock.Object)
             .BuildServiceProvider();
@@ -314,14 +314,29 @@ public sealed class ConversationStateServiceTests
         var conv = service.Conversations.Should().ContainSingle().Subject;
         conv.IsMuted.Should().BeFalse();
 
+        // ConversationMuteChanged fires after SetMuteAsync persists — the stub must
+        // reflect the new persisted value before each event so the follow-up reload
+        // converges on it instead of reverting the instant flip.
+        _muteStateMock
+            .Setup(m => m.IsMutedAsync(
+                _personaId, channelId, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
         _muteChanged.OnNext(new ConversationMuteChanged(
             _personaId, channelId, ConversationMuteState.Always.Instance));
         conv.IsMuted.Should().BeTrue();
 
+        _muteStateMock
+            .Setup(m => m.IsMutedAsync(
+                _personaId, channelId, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
         _muteChanged.OnNext(new ConversationMuteChanged(
             _personaId, channelId, ConversationMuteState.Off.Instance));
         conv.IsMuted.Should().BeFalse();
 
+        _muteStateMock
+            .Setup(m => m.IsMutedAsync(
+                It.IsAny<PublicIdentityId>(), channelId, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
         _muteChanged.OnNext(new ConversationMuteChanged(
             PublicIdentityId.New(), channelId, ConversationMuteState.Always.Instance));
         conv.IsMuted.Should().BeFalse("mute changes for other personas must not touch this session's models");
