@@ -9,7 +9,7 @@
     <TrayIcon.Icons>
         <TrayIcons>
             <TrayIcon ToolTipText="Percolator"
-                      Icon="/Assets/tray-icon.png">
+                      Icon="/Assets/percolator.png">
                 <TrayIcon.Menu>
                     <NativeMenu NeedsUpdate="OnTrayMenuNeedsUpdate">
                         <NativeMenuItem Header="Open Percolator" Click="OnTrayOpenClicked" />
@@ -49,5 +49,10 @@
         <!-- Sole theme engine ([STYLE-003]): FluentAvalonia Fluent v2 theme, no FluentTheme/SimpleTheme mixing -->
         <sty:FluentAvaloniaTheme PreferUserAccentColor="True" PreferSystemTheme="True" />
         <StyleInclude Source="avares://Percolator.Desktop/Common/Styles/CustomStyles.axaml" />
+        <!-- App icon for every Window subclass (title bar + taskbar) — :is()
+             is required; a bare Window selector misses subclasses (UI-8). -->
+        <Style Selector=":is(Window)">
+            <Setter Property="Icon" Value="/Assets/percolator.ico" />
+        </Style>
     </Application.Styles>
 </Application>
