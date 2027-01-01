@@ -152,6 +152,7 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             new Mock<Percolator.Desktop.Common.Services.IFilePickerService>().Object,
             eventBus,
+            Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
             TimeProvider.System,
             NullLogger<ProfileInspectorViewModel>.Instance);
 

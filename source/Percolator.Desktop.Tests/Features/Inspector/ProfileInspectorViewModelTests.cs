@@ -158,6 +158,7 @@ public sealed class ProfileInspectorViewModelTests
         _windowsMock.Object,
         _filePickerMock.Object,
         _eventBus,
+        Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
         TimeProvider.System,
         NullLogger<ProfileInspectorViewModel>.Instance);
 

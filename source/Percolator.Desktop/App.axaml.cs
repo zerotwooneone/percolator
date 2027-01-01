@@ -79,6 +79,7 @@ public partial class App : Avalonia.Application
                 services.AddSingleton<IClipboardService, AvaloniaClipboardService>();
                 services.AddSingleton<IToastService, AvaloniaToastService>();
                 services.AddSingleton<IFilePickerService, AvaloniaFilePickerService>();
+                services.AddSingleton<IAvatarImageProcessor, AvatarImageProcessor>();
 
                 // CTX-02: Stage-2 session composition is executable-owned. The coordinator
                 // resolves this factory and gets the session back — no Infra-side host factory.

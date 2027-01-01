@@ -60,6 +60,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private readonly IRelayDirectory _relayDirectory;
     private readonly IDialogService _dialogService;
     private readonly IFilePickerService _filePickerService;
+    private readonly IAvatarImageProcessor _avatarImageProcessor;
 
     private readonly ObservableCollection<PersonaRelayItemViewModel> _connectedRelays = new();
     public ReadOnlyObservableCollection<PersonaRelayItemViewModel> ConnectedRelays { get; }
@@ -73,7 +74,8 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         IPersonaRelayQueryService relayQuery,
         IRelayDirectory relayDirectory,
         IDialogService dialogService,
-        IFilePickerService filePickerService)
+        IFilePickerService filePickerService,
+        IAvatarImageProcessor avatarImageProcessor)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
@@ -81,6 +83,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
+        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
 
         ConnectedRelays = new ReadOnlyObservableCollection<PersonaRelayItemViewModel>(_connectedRelays);
 
@@ -235,7 +238,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
             return;
         }
 
-        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
         if (png is null)
         {
             await _dialogService.ShowAsync(new DialogRequest(
@@ -254,41 +257,6 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private void ResetAvatar()
     {
         CustomAvatarPng = null;
-    }
-
-    private static byte[]? LoadDownscaledPngBytes(string path)
-    {
-        try
-        {
-            using var source = new Avalonia.Media.Imaging.Bitmap(path);
-            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
-            var bitmap = source;
-            Avalonia.Media.Imaging.Bitmap? scaled = null;
-            if (largest > 256)
-            {
-                var ratio = 256.0 / largest;
-                scaled = source.CreateScaledBitmap(
-                    new Avalonia.PixelSize(
-                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
-                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
-                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
-                bitmap = scaled;
-            }
-
-            using (scaled)
-            using (var ms = new MemoryStream())
-            {
-                bitmap.Save(ms);
-                var bytes = ms.ToArray();
-                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
-                    ? bytes
-                    : null;
-            }
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     [RelayCommand(CanExecute = nameof(CanSave))]

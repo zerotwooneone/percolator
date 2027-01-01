@@ -99,6 +99,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
     }
@@ -114,6 +115,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("dialogContext");
@@ -126,6 +128,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationStateService,
             _groupLifecycleMock.Object,
             _filePickerMock.Object,
+            Mock.Of<Percolator.Desktop.Common.Services.IAvatarImageProcessor>(),
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("contactQueryService");

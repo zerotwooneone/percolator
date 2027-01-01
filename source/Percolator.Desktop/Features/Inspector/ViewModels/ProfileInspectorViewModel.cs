@@ -54,6 +54,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private readonly IDialogService _dialogs;
     private readonly IWindowManager _windows;
     private readonly IFilePickerService _filePicker;
+    private readonly IAvatarImageProcessor _avatarImageProcessor;
     private readonly TimeProvider _time;
     private readonly ILogger<ProfileInspectorViewModel> _logger;
 
@@ -113,6 +114,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         IWindowManager windows,
         IFilePickerService filePicker,
         IEventSubscriber eventSubscriber,
+        IAvatarImageProcessor avatarImageProcessor,
         TimeProvider time,
         ILogger<ProfileInspectorViewModel> logger)
     {
@@ -131,6 +133,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _dialogs = dialogs ?? throw new ArgumentNullException(nameof(dialogs));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
+        _avatarImageProcessor = avatarImageProcessor ?? throw new ArgumentNullException(nameof(avatarImageProcessor));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -691,7 +694,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         var paths = await _filePicker.PickFilesAsync("Select Group Avatar", allowMultiple: false, ct).ConfigureAwait(true);
         if (paths.Count == 0) return;
 
-        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        var png = await _avatarImageProcessor.LoadDownscaledPngBytesAsync(paths[0], 256, ct).ConfigureAwait(true);
         if (png is null)
         {
             ErrorMessage = "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.";
@@ -870,39 +873,4 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     [RelayCommand]
     private void Close() => _navigation.CloseInspector();
 
-    // Mirrors PersonaProfileDrawerViewModel.LoadDownscaledPngBytes — ≤256px PNG, ≤512 KiB.
-    private static byte[]? LoadDownscaledPngBytes(string path)
-    {
-        try
-        {
-            using var source = new Avalonia.Media.Imaging.Bitmap(path);
-            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
-            var bitmap = source;
-            Avalonia.Media.Imaging.Bitmap? scaled = null;
-            if (largest > 256)
-            {
-                var ratio = 256.0 / largest;
-                scaled = source.CreateScaledBitmap(
-                    new Avalonia.PixelSize(
-                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
-                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
-                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
-                bitmap = scaled;
-            }
-
-            using (scaled)
-            using (var ms = new MemoryStream())
-            {
-                bitmap.Save(ms);
-                var bytes = ms.ToArray();
-                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
-                    ? bytes
-                    : null;
-            }
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }

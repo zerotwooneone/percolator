@@ -58,6 +58,10 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Dialog ViewModels (CreatePersonaDialogViewModel, DeletePersonaDialogViewModel, etc.)
         // are instantiated on-demand inside scoped dialog lifetimes via IWindowManager (ActivatorUtilities + IDialogContext).
         services.AddSingleton<IQrCodeGenerator, QrCodeGenerator>();
+        // Avalonia image decode lives behind an interface so ViewModels stay free of
+        // Avalonia.Media.Imaging ([VM-002]); registered here because dialog and drawer
+        // ViewModels resolve inside the session container, not the stage-1 executable.
+        services.AddSingleton<IAvatarImageProcessor, AvatarImageProcessor>();
         services.AddSingleton<ICurrentPersonaService, CurrentPersonaService>();
         services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ =>
             new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
