@@ -1,12 +1,14 @@
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 
 namespace Percolator.Apps.Chat.Features.Groups;
 
 /// <summary>
 /// Read model for a group's GV2 profile surface — title, timer, avatar state,
-/// description, and the member roster. Domain types only; callers that need the
-/// raw avatar bytes deserialize <see cref="EncryptedGroupAvatar.SerializedReference"/>
-/// via <c>IGroupAvatarReferenceSerializer</c> and download through
+/// description, the member roster, and the channel's relay dial hint. Domain
+/// types only; callers that need the raw avatar bytes deserialize
+/// <see cref="EncryptedGroupAvatar.SerializedReference"/> via
+/// <c>IGroupAvatarReferenceSerializer</c> and download through
 /// <c>IBlobStorageService</c>.
 /// </summary>
 public sealed record GroupProfileReadModel(
@@ -15,7 +17,8 @@ public sealed record GroupProfileReadModel(
     uint? DisappearingMessageTimerSeconds,
     GroupAvatarState Avatar,
     GroupDescription? Description,
-    IReadOnlyList<GroupMemberReadModel> Members);
+    IReadOnlyList<GroupMemberReadModel> Members,
+    RelayEndpoint? RelayEndpoint);
 
 /// <summary>
 /// Dedicated CQRS read query for the group's GV2 profile (avatar + description +

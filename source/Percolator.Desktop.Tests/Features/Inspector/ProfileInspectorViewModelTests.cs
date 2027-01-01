@@ -484,7 +484,8 @@ public sealed class ProfileInspectorViewModelTests
             .ReturnsAsync(new GroupProfileReadModel(
                 channelId, "Team Title", 3600u, new GroupAvatarState.None(),
                 GroupDescription.Create("ops channel").Value,
-                new List<GroupMemberReadModel>()));
+                new List<GroupMemberReadModel>(),
+                RelayEndpoint: null));
 
         _navigation.OpenInspector(new InspectorTarget(
             InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));

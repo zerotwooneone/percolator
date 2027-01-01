@@ -14,6 +14,7 @@ using Percolator.Application.Connections;
 using Percolator.Application.Delivery;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles;
+using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -22,6 +23,7 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Security;
 
 public sealed class DesktopInspectorActionService : IInspectorActionService
 {
@@ -30,19 +32,22 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
     private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly ICurrentPersonaService _currentPersonaService;
 
     public DesktopInspectorActionService(
         IServiceScopeFactory scopeFactory,
         IPeerVerificationWorkflow peerVerificationWorkflow,
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IRelayDeletionWorkflow relayDeletionWorkflow,
-        IRelayDirectory relayDirectory)
+        IRelayDirectory relayDirectory,
+        ICurrentPersonaService currentPersonaService)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _peerVerificationWorkflow = peerVerificationWorkflow ?? throw new ArgumentNullException(nameof(peerVerificationWorkflow));
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
     }
 
     public async Task<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? seconds, CancellationToken ct = default)
@@ -122,6 +127,21 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
                 return null;
             }
 
+            // Peer-supplied blob endpoint: this fetch auto-fires in the background with zero
+            // user interaction, so it fails closed — only the channel's relay or a
+            // persona-linked relay may be dialed.
+            var ownerId = _currentPersonaService.CurrentPersona?.IdentityId;
+            var linkedRelays = (await _relayDirectory.ListAsync(t).ConfigureAwait(false))
+                .Where(e => ownerId is { } oid && e.LinkedOwnerIdentityIds.Contains(oid))
+                .Select(e => e.Endpoint)
+                .ToArray();
+            if (TrustedEndpointValidator.Validate(
+                    reference.Value.RelayEndpointUri ?? string.Empty, profile.RelayEndpoint, linkedRelays)
+                    != EndpointValidationResult.AllowedTrusted)
+            {
+                return null;
+            }
+
             var download = await scope.ServiceProvider.GetRequiredService<IBlobStorageService>()
                 .DownloadBlobAsync(new BlobDownloadRequest(reference.Value), ct: t).ConfigureAwait(false);
             if (download.IsFailure)
@@ -131,7 +151,18 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
 
             await using var stream = download.Value.ContentStream;
             using var buffer = new MemoryStream();
-            await stream.CopyToAsync(buffer, t).ConfigureAwait(false);
+            var chunk = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await stream.ReadAsync(chunk, t).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > GroupAvatarImageRules.MaxAvatarImageBytes)
+                {
+                    return null;
+                }
+                buffer.Write(chunk, 0, read);
+            }
             return buffer.ToArray();
         }, ct).ConfigureAwait(false);
     }

@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>
@@ -57,6 +58,7 @@ public sealed class SqlGroupProfileQueryService : IGroupProfileQueryService
             entity.DisappearingMessageTimerSeconds,
             avatar,
             description,
-            members);
+            members,
+            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null);
     }
 }
