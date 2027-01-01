@@ -26,6 +26,9 @@ public static class PrivacyClampedLoggingExtensions
         // Percolator categories can carry account/stream identifiers — clamp them the
         // same way so a host's Information level never emits relay metadata (RH-010).
         logging.AddFilter("Percolator", LogLevel.Warning);
+        // Carve-out: the ops summary logger emits only pre-aggregated counters — the
+        // relay's sole telemetry surface — so it stays at Information under the clamp.
+        logging.AddFilter("Percolator.Relay.Adapters.Hosting.RelayOpsSummaryLogger", LogLevel.Information);
         return logging;
     }
 }
