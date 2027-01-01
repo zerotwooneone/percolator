@@ -34,14 +34,14 @@ public sealed class TestRelayServerIdentityPinTests
         stepResult.IsFailure.Should().BeTrue();
         stepResult.Error.Code.Should().Be(RelayLifecycleErrorCodes.IdentityMismatch);
 
-        // The real workflow rolls the failure up as STARTUP_FAILED (per its
-        // wrapping contract) — and nothing ever reached the socket-binding steps.
+        // The real workflow propagates the step's failure code (no STARTUP_FAILED
+        // re-coding) — and nothing ever reached the socket-binding steps.
         var context = new RelayLifecycleContext();
         var workflowResult = await new RelayStartupWorkflow(boot.Steps, NullLogger<RelayStartupWorkflow>.Instance)
             .RunAsync(context)
             .ConfigureAwait(false);
         workflowResult.IsFailure.Should().BeTrue();
-        workflowResult.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);
+        workflowResult.Error.Code.Should().Be(RelayLifecycleErrorCodes.IdentityMismatch);
         context.StartedComponents.Should().BeEmpty("the identity gate fails before STUN/transport ever start");
 
         boot.Transport.IsRunning.Should().BeFalse();

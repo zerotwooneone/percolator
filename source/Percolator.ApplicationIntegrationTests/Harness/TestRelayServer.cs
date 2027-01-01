@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Hosting;
@@ -36,7 +37,10 @@ using Percolator.Infrastructure.Postgres;
 using Percolator.Infrastructure.Postgres.DependencyInjection;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
+using Percolator.Infrastructure.Maintenance;
 using Percolator.PluginSdk.Events;
+using Percolator.Relay.Adapters.Hosting;
+using Percolator.Relay.Application.Serve;
 
 public sealed class TestRelayServer : IAsyncDisposable
 {
@@ -145,6 +149,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             UploadFormIssuanceBurst = 100_000,
             TransferCredentialIssuanceBurst = 100_000,
             PreKeyFetchBurst = 100_000,
+            // The harness registers every service unconditionally — the policy
+            // must advertise the same surface so feature gates (e.g. the STUN
+            // step's SwarmTracker check) see an enabled relay.
+            EnabledFeatures = RelayFeatureFlags.All,
         };
 
         SqliteConnection? keeperConnection = null;
@@ -291,6 +299,19 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         services.AddPercolatorRelayServer(relayIdentityId);
 
+        // ServeComposition parity: hosted services run inside the boot list's
+        // StartHostedServicesStep (HarnessLifetimePort below) — without them the
+        // harness can never surface a hosted-service registration defect.
+        services.AddHostedService(sp => new RelayPendingRegistrationPruner(
+            sp.GetRequiredService<IPendingMailboxRegistrationRepository>(),
+            sp.GetRequiredService<IEventPublisher>(),
+            TimeProvider.System,
+            sp.GetRequiredService<ILogger<RelayPendingRegistrationPruner>>(),
+            relayIdentityId,
+            policyHolder.GetPolicy().PendingRegistrationTtl));
+        services.AddHostedService(_ => new RelayBlobRetentionPruner(
+            storageDirectory: blobDir));
+
         // Aggregate-only ops telemetry — the host's sole observability surface
         // (ServeComposition parity); no RelayOpsSummaryLogger in tests.
         services.AddSingleton<IRelayOpsSnapshot>(sp => new RelayOpsSnapshotProvider(
@@ -323,12 +344,16 @@ public sealed class TestRelayServer : IAsyncDisposable
             steps.Add(new ApplyMigrationsStep(
                 serviceProvider.GetRequiredService<IRelayDatabaseMigrator>()));
         }
+        steps.Add(new StartHostedServicesStep(new HarnessLifetimePort(serviceProvider)));
         steps.Add(new ResolveRelayIdentityStep(
             serviceProvider.GetRequiredService<IRelaySigningKeyProvider>(),
             serviceProvider.GetRequiredService<IServerSecretParamsProvider>(),
             relayIdentityId,
             identityPin));
-        steps.Add(new StartStunResponderStep(stunPort));
+        if (policyHolder.GetPolicy().IsFeatureEnabled(RelayFeatureFlags.SwarmTracker))
+        {
+            steps.Add(new StartStunResponderStep(stunPort));
+        }
         steps.Add(new StartTransportStep(
             server, IPAddress.Loopback, preferredPort: new PortNumber(PortAllocator.AllocateAvailablePort())));
 
@@ -474,6 +499,38 @@ public sealed class TestRelayServer : IAsyncDisposable
     /// Minimal in-memory identity key store for the test relay using a real Ed25519/X25519 keypair
     /// so native sealed-sender server/sender certificates verify cleanly against <see cref="PublicKey"/>.
     /// </summary>
+    /// <summary>
+    /// The harness holds a raw <see cref="ServiceProvider"/>, not an
+    /// <c>IHost</c> — this adapter realizes the relay's
+    /// <see cref="IHostLifetimePort"/> over <c>GetServices&lt;IHostedService&gt;()</c>
+    /// so <see cref="StartHostedServicesStep"/> runs the same as production.
+    /// </summary>
+    private sealed class HarnessLifetimePort : IHostLifetimePort
+    {
+        private readonly IReadOnlyList<IHostedService> _services;
+
+        public HarnessLifetimePort(IServiceProvider serviceProvider)
+        {
+            _services = serviceProvider.GetServices<IHostedService>().ToList();
+        }
+
+        public async Task StartAsync(CancellationToken ct = default)
+        {
+            foreach (var service in _services)
+            {
+                await service.StartAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        public async Task StopAsync(CancellationToken ct = default)
+        {
+            for (var i = _services.Count - 1; i >= 0; i--)
+            {
+                await _services[i].StopAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     private sealed class InMemoryRelayIdentityKeyStore : ILocalIdentityKeyStore
     {
         private readonly PublicIdentityId _identityId;
