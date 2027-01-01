@@ -171,25 +171,30 @@ public sealed class LiveMailboxPushTests
             => ValueTask.CompletedTask;
     }
 
-    private static int FindFreeCanonicalPort()
+    private static async Task StartOnCanonicalPortAsync(KestrelPeerTransportServer server)
     {
-        var range = PortRange.DefaultDynamicRange;
-        for (var port = range.MinPort; port <= range.MaxPort; port++)
+        // Retry-on-bind: PortReservationService reserves each candidate in-process
+        // (canonical 5100-5199 range — RelayEndpoint validation rejects port 0),
+        // and a probe-release loser simply moves to the next candidate.
+        var allocator = new PortReservationService();
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 5; attempt++)
         {
+            var port = allocator.AllocateAvailablePort();
             try
             {
-                var listener = new TcpListener(IPAddress.Loopback, port);
-                listener.Start();
-                listener.Stop();
-                return port;
+                await server.StartAsync(IPAddress.Loopback, new PortNumber(port));
+                return;
             }
-            catch (SocketException)
+            catch (Exception ex)
             {
-                // Port already bound — try the next canonical port.
+                lastError = ex;
+                allocator.ReleasePort(port);
             }
         }
 
-        throw new InvalidOperationException($"No free TCP port in the canonical relay range {range}.");
+        throw new InvalidOperationException(
+            "Could not bind a canonical relay port after 5 attempts.", lastError);
     }
 
     [Test]
@@ -241,7 +246,7 @@ public sealed class LiveMailboxPushTests
         await store.RegisterDeviceAsync(account, registrationId, deliveryToken, drainToken);
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
-        await server.StartAsync(IPAddress.Loopback, new PortNumber(FindFreeCanonicalPort()));
+        await StartOnCanonicalPortAsync(server);
         server.BoundPort.Should().NotBeNull();
 
         var serverUri = new Uri($"https://127.0.0.1:{server.BoundPort!.Value.Value}");
@@ -320,7 +325,7 @@ public sealed class LiveMailboxPushTests
         await store.RegisterDeviceAsync(account, registrationId, deliveryToken, drainToken);
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
-        await server.StartAsync(IPAddress.Loopback, new PortNumber(FindFreeCanonicalPort()));
+        await StartOnCanonicalPortAsync(server);
 
         var serverUri = new Uri($"https://127.0.0.1:{server.BoundPort!.Value.Value}");
         using var channelFactory = new PeerGrpcChannelFactory(new PeerGrpcChannelFactoryOptions(), new SystemDateTimeProvider());
