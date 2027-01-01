@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Percolator.Desktop.Features.Chats.ViewModels;
 
 /// <summary>
@@ -22,6 +23,7 @@ using Percolator.Desktop.Features.Chats.ViewModels;
 public partial class ChatComposer : UserControl
 {
     private ChatComposerViewModel? _viewModel;
+    private Avalonia.Controls.Presenters.TextPresenter? _textPresenter;
 
     public ChatComposer()
     {
@@ -48,6 +50,11 @@ public partial class ChatComposer : UserControl
         {
             AttachViewModel(vm);
         }
+
+        // Cache the inner presenter — IME composition state lives on its PreeditText.
+        _textPresenter = ComposerInput.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Presenters.TextPresenter>()
+            .FirstOrDefault();
 
         FocusInput();
     }
@@ -103,6 +110,14 @@ public partial class ChatComposer : UserControl
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
         if (_viewModel is null)
+        {
+            return;
+        }
+
+        // During an active IME composition the commit-Enter arrives while the
+        // presenter's PreeditText is still set — swallowing it there would send a
+        // partial draft; bail and let the IME consume the keystroke.
+        if (!string.IsNullOrEmpty(_textPresenter?.PreeditText))
         {
             return;
         }
