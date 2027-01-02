@@ -263,7 +263,11 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
         }
 
-        if (contact != null)
+        // Only established relationships may probe liveness via receipts;
+        // PendingApproval/Rejected contacts fall through to the shared-group
+        // co-member check, matching the responder's co-member carve-out.
+        if (contact != null &&
+            contact.State is ContactState.Active or ContactState.PendingOutbound)
         {
             return true;
         }
