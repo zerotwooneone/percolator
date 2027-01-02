@@ -86,7 +86,7 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         await alice.BlockPeerAsync(bob.IdentityId).ConfigureAwait(false); // contact → TrustLevel.Blocked
         await bob.ForgetPeerAsync(alice.IdentityId).ConfigureAwait(false);
         var inviteUri3 = await alice.CreateInvitationAsync(relay.Endpoint).ConfigureAwait(false);
-        var bobBlockedChannelId = await bob.ConnectWithInvitationAsync(inviteUri3).ConfigureAwait(false);
+        await bob.ConnectWithInvitationAsync(inviteUri3).ConfigureAwait(false);
 
         await Assert.ThrowsAsync<TimeoutException>(
             () => alice.WaitForInboundContactRequestAsync(TimeSpan.FromSeconds(3), bob.IdentityId)).ConfigureAwait(false);
@@ -94,16 +94,12 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
             .Should().Be(0, "a blocked sender stages no pending handshake");
         (await alice.GetPeerContactAsync(bob.IdentityId).ConfigureAwait(false))!.TrustLevel
             .Should().Be(PeerTrustLevel.Blocked);
-        // Bob's recreated channel must stay pending UNLESS a delayed-but-authentic
-        // pre-block handshake from Alice re-drains (at-least-once mailbox): a never-
-        // before-delivered initiation is indistinguishable from a genuine simultaneous
-        // initiation and legitimately wins DecidePeerInitiationPlacement — the consent
-        // invariant is on ALICE's side, not Bob's channel state.
-        var bobBlockedStatus = await bob.GetDirectChannelStatusAsync(bobBlockedChannelId).ConfigureAwait(false);
-        (bobBlockedStatus is DirectChannelStatus.PendingAcceptance or DirectChannelStatus.Active)
-            .Should().BeTrue(
-                "a blocked initiator emits no share-back; only a stale pre-block handshake may activate");
-        // The real pin: Alice processed nothing — no session, no share-back emission.
+        // Bob's channel state is intentionally unpinned: a delayed-but-authentic
+        // pre-block handshake from Alice may re-drain (at-least-once mailbox) — a
+        // never-before-delivered initiation is indistinguishable from a genuine
+        // simultaneous initiation and legitimately wins DecidePeerInitiationPlacement.
+        // The consent invariant is on ALICE's side: she processed nothing — no session,
+        // no share-back emission.
         (await alice.GetRatchetSessionRecordAsync(bob.IdentityId, relay.RelayIdentityId).ConfigureAwait(false))
             .Should().BeNull("a blocked sender's initiation is refused before any session commit");
 

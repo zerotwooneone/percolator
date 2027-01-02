@@ -239,7 +239,8 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
 
     /// <summary>
     /// Acquires the deterministic pairwise channel gates for every relay the pair has
-    /// state on (sessions, device registrations, mailbox routing). Session writers
+    /// state on (sessions, device registrations, mailbox routing, direct channels).
+    /// Session writers
     /// (ingress pipeline, handshake responder/initiator, encryptor) all serialize on
     /// the same ids, so holding these gates across the delete transaction prevents a
     /// stale in-flight snapshot from being re-persisted after the rows are removed.
@@ -262,7 +263,11 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
                 .Union(probe.PeerMailboxRouting
                     .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid)
                     .Select(r => r.RelayIdentityId))
+                .Union(probe.ChatChannels
+                    .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid && c.RelayIdentityId != null)
+                    .Select(c => c.RelayIdentityId!.Value))
                 .ToListAsync(ct).ConfigureAwait(false);
+            relayGuids.RemoveAll(g => g == Guid.Empty);
         }
 
         var gates = new List<IDisposable>();

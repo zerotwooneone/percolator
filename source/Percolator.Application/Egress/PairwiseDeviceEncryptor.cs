@@ -106,18 +106,18 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         {
             // Re-validate consent basis inside the gate: an outbox job can outlive peer
             // deletion or blocking (dequeued into memory before the rows were removed).
-            // With no usable contact and no surviving channel there is no consent basis —
-            // abort rather than re-create session state for a forgotten or blocked peer.
+            // With no usable contact the only legitimate recipient is a group channel
+            // (active group co-member SKDMs); a surviving direct channel must not let a
+            // job encrypt for a deleted, blocked, or restaged peer.
             var contact = await _contactRepo.GetByPeerIdAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false);
             var contactUsable = contact != null
                 && contact.TrustLevel != PeerTrustLevel.Blocked
                 && contact.State is ContactState.Active or ContactState.PendingOutbound;
             if (!contactUsable &&
-                await _channelRepo.GetDirectByIdAsync(job.ChannelId, ct).ConfigureAwait(false) == null &&
                 await _channelRepo.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false) == null)
             {
                 return DomainResult.Failure(new DomainError(
-                    "CONTACT_TEARDOWN", "Recipient contact/channel was deleted or blocked before this outbox job was encrypted."));
+                    DomainErrorCodes.ContactTeardown, "Recipient contact/channel was deleted or blocked before this outbox job was encrypted."));
             }
 
             var targets = await ResolveTargetDeviceMapAsync(job, targetId, ct).ConfigureAwait(false);
