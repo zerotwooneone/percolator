@@ -70,6 +70,9 @@ public sealed record ChatAttachmentModel(
     /// previously downloaded blob), "Download" when a network fetch is required.
     /// </summary>
     public string ActionText => RequiresDownload && !IsCachedLocally ? "Download" : "Save";
+
+    /// <summary>True when the action pill saves local content (inline bytes or a cached blob).</summary>
+    public bool IsSaveAction => !RequiresDownload || IsCachedLocally;
 }
 
 /// <summary>

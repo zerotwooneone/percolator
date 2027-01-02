@@ -12,6 +12,7 @@
                     xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
                     xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
                     xmlns:common="using:Percolator.Desktop.Common.Controls"
+                    xmlns:ui="using:FluentAvalonia.UI.Controls"
                     xmlns:converters="using:Percolator.Desktop.Common.Converters">
 
     <!-- Bubble color surface binds FluentAvalonia *Brush tokens directly — they are
@@ -135,14 +136,12 @@
                                               IsVisible="{Binding HasAttachments}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="models:ChatAttachmentModel">
-                                            <Button Classes="plain"
+                                            <Button Classes="plain AttachmentCard"
                                                     Command="{Binding ((vm:ChatMessageViewModel)DataContext).DownloadAttachmentCommand, RelativeSource={RelativeSource AncestorType=controls:ChatMessageBubble}}"
                                                     CommandParameter="{Binding}"
                                                     HorizontalAlignment="Stretch"
                                                     HorizontalContentAlignment="Left"
                                                     Margin="0,0,0,2"
-                                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                                                    CornerRadius="{StaticResource ControlCornerRadius}"
                                                     Padding="8,6">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="📎"
@@ -157,10 +156,23 @@
                                                                    FontSize="10"
                                                                    Opacity="0.7" />
                                                     </StackPanel>
-                                                    <TextBlock Text="{Binding ActionText}"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               VerticalAlignment="Center" />
+                                                    <Border Classes="ActionPill"
+                                                            CornerRadius="10"
+                                                            Padding="8,3"
+                                                            VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                                            <ui:FASymbolIcon Symbol="Download"
+                                                                             FontSize="11"
+                                                                             IsVisible="{Binding !IsSaveAction}" />
+                                                            <ui:FASymbolIcon Symbol="Save"
+                                                                             FontSize="11"
+                                                                             IsVisible="{Binding IsSaveAction}" />
+                                                            <TextBlock Text="{Binding ActionText}"
+                                                                       FontSize="11"
+                                                                       FontWeight="SemiBold"
+                                                                       VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Border>
                                                 </StackPanel>
                                             </Button>
                                         </DataTemplate>
@@ -473,6 +485,57 @@
         <Style Selector="^:sending /template/ Border#PART_HoverPill">
             <Setter Property="Opacity" Value="0" />
             <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+
+        <!-- Attachment card ([STYLE-002]/[STYLE-004]): the button lives inside
+             ItemsControl#PART_Attachments' DataTemplate, so rules must descend through the
+             ItemsControl — ^:outgoing /template/ Button.AttachmentCard alone never matches.
+             Pseudo-state rides the button; surface Background is applied on its
+             ContentPresenter (/template/ crosses the button's own template boundary) so
+             hover/press can't be masked by an inline LocalValue. -->
+        <Style Selector="^ /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorDisabledBrush}" />
+        </Style>
+
+        <!-- Action pill inside the card: accent-on-neutral for incoming, translucent chip
+             on the accent bubble for outgoing. TextElement.Foreground overrides the Button
+             theme's ButtonForeground so the label keeps on-accent contrast. -->
+        <Style Selector="^ /template/ ItemsControl#PART_Attachments Button.AttachmentCard Border.ActionPill">
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard Border.ActionPill">
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard Border.ActionPill">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
         </Style>
 
     </ControlTheme>
