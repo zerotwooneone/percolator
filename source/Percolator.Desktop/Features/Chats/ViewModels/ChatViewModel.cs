@@ -33,8 +33,7 @@ using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
-using Percolator.Desktop.Features.Inspector.Services;
-using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Inspector.Services;using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
@@ -78,11 +77,9 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IRelayStateService _relayStateService;
     private readonly IChatComposerViewModelFactory _composerFactory;
     private readonly Func<EmojiPickerViewModel> _emojiPickerViewModelFactory;
-    private readonly IGroupProfileQueryService _groupProfileQuery;
     private readonly IBlobStorageService _blobStorage;
     private readonly IClipboardService _clipboardService;
     private readonly IDesktopSettingsRepository _settingsRepository;
-    private readonly IInspectorActionService _inspectorActions;
     private readonly ILauncherService _launcher;
     private readonly ITransferDismissalService _transferDismissal;
     private PublicIdentityId? _remotePeerId;
@@ -144,12 +141,6 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isPendingOutbound;
-
-    [ObservableProperty]
-    private bool _isExpiringMessagesEnabled;
-
-    [ObservableProperty]
-    private string _expiringTimerLabel = "Off";
 
     [ObservableProperty]
     private bool _isLoading;
@@ -253,11 +244,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         IRelayStateService relayStateService,
         IChatComposerViewModelFactory composerFactory,
         Func<EmojiPickerViewModel> emojiPickerViewModelFactory,
-        IGroupProfileQueryService groupProfileQuery,
         IBlobStorageService blobStorage,
         IClipboardService clipboardService,
         IDesktopSettingsRepository settingsRepository,
-        IInspectorActionService inspectorActions,
         ILauncherService launcherService,
         ITransferDismissalService transferDismissalService,
         IEventSubscriber eventSubscriber)
@@ -285,11 +274,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _composerFactory = composerFactory ?? throw new ArgumentNullException(nameof(composerFactory));
         _emojiPickerViewModelFactory = emojiPickerViewModelFactory ?? throw new ArgumentNullException(nameof(emojiPickerViewModelFactory));
-        _groupProfileQuery = groupProfileQuery ?? throw new ArgumentNullException(nameof(groupProfileQuery));
         _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
-        _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
         _launcher = launcherService ?? throw new ArgumentNullException(nameof(launcherService));
         _transferDismissal = transferDismissalService ?? throw new ArgumentNullException(nameof(transferDismissalService));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
@@ -372,18 +359,6 @@ public sealed partial class ChatViewModel : ViewModelBase
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
 
-        // A3: peer-applied disappearing-timer changes refresh the header indicator live.
-        eventSubscriber.ObserveEvent<ChannelDisappearingTimerChangedEvent>()
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(evt =>
-            {
-                if (evt.ChannelId == _channelId)
-                {
-                    ApplyDisappearingTimer(evt.TimerSeconds);
-                }
-            })
-            .AddTo(ref Bag);
-
         // A2: local marks and peer receipt applications refresh the transcript snapshot.
         eventSubscriber.ObserveEvent<ChannelMessagesReadEvent>()
             .ObserveOnCurrentSynchronizationContext()
@@ -446,9 +421,8 @@ public sealed partial class ChatViewModel : ViewModelBase
             .Subscribe(_ => OnPeriodicTimerTick())
             .AddTo(ref Bag);
 
-        // Read-receipt posture (A2 mutual reciprocity) + persisted disappearing timer (A3).
+        // Read-receipt posture (A2 mutual reciprocity).
         _ = LoadReadReceiptPreferenceAsync();
-        _ = RefreshDisappearingTimerAsync();
 
         // Initial message and transfer load
         _ = LoadInitialMessagesAsync();
@@ -1247,52 +1221,6 @@ public sealed partial class ChatViewModel : ViewModelBase
             _logger.LogWarning(ex, "Failed to mark channel {ChannelId} read", _channelId);
         }
     }
-
-    /// <summary>A3: loads the persisted channel timer for the header indicator.</summary>
-    private async Task RefreshDisappearingTimerAsync()
-    {
-        try
-        {
-            uint? seconds;
-            if (Is1To1Conversation)
-            {
-                seconds = await OffUiThread.RunAsync(
-                        t => _inspectorActions.GetDirectChannelTimerAsync(_channelId, t))
-                    .ConfigureAwait(true);
-            }
-            else
-            {
-                var profile = await OffUiThread.RunAsync(
-                        t => _groupProfileQuery.GetGroupProfileAsync(_channelId, t))
-                    .ConfigureAwait(true);
-                seconds = profile?.DisappearingMessageTimerSeconds;
-            }
-
-            ApplyDisappearingTimer(seconds);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to load disappearing timer for channel {ChannelId}", _channelId);
-        }
-    }
-
-    private void ApplyDisappearingTimer(uint? seconds)
-    {
-        IsExpiringMessagesEnabled = seconds is > 0;
-        ExpiringTimerLabel = FormatTimerLabel(seconds);
-    }
-
-    private static string FormatTimerLabel(uint? seconds) => seconds switch
-    {
-        null or 0 => "Off",
-        30 => "30s",
-        300 => "5m",
-        3600 => "1h",
-        86400 => "1d",
-        604800 => "1w",
-        2419200 => "4w",
-        { } s => $"{s}s",
-    };
 
     /// <summary>
     /// Signal-style expiration sweep: expired messages vanish from the transcript

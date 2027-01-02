@@ -47,7 +47,6 @@ public sealed class ProfileInspectorViewModelTests
     private Mock<IPeerContactQueryService> _peerContactQueryMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private Mock<IGroupMemberQueryService> _groupMembersMock = null!;
-    private Mock<IGroupEpochQueryService> _groupEpochsMock = null!;
     private Mock<IGroupProfileQueryService> _groupProfileMock = null!;
     private Mock<IFilePickerService> _filePickerMock = null!;
     private Mock<IConversationMuteStateService> _muteMock = null!;
@@ -82,7 +81,6 @@ public sealed class ProfileInspectorViewModelTests
         _peerContactQueryMock = new Mock<IPeerContactQueryService>();
         _avatarCacheMock = new Mock<IPersonaAvatarCache>();
         _groupMembersMock = new Mock<IGroupMemberQueryService>();
-        _groupEpochsMock = new Mock<IGroupEpochQueryService>();
         _groupProfileMock = new Mock<IGroupProfileQueryService>();
         _filePickerMock = new Mock<IFilePickerService>();
         _muteMock = new Mock<IConversationMuteStateService>();
@@ -120,9 +118,6 @@ public sealed class ProfileInspectorViewModelTests
         _groupMembersMock
             .Setup(g => g.GetGroupMembersAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<GroupMemberReadModel>());
-        _groupEpochsMock
-            .Setup(g => g.GetCurrentEpochAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((uint?)null);
         _actionsMock
             .Setup(a => a.GetPeerProfilesAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<IReadOnlyList<PublicIdentityId>>(), It.IsAny<CancellationToken>()))
@@ -150,7 +145,6 @@ public sealed class ProfileInspectorViewModelTests
         _peerContactQueryMock.Object,
         _avatarCacheMock.Object,
         _groupMembersMock.Object,
-        _groupEpochsMock.Object,
         _groupProfileMock.Object,
         _muteMock.Object,
         _actionsMock.Object,
@@ -274,16 +268,11 @@ public sealed class ProfileInspectorViewModelTests
                 new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
                 new(bobId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
             });
-        _groupEpochsMock
-            .Setup(g => g.GetCurrentEpochAsync(channelId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((uint?)7u);
-
         _navigation.OpenInspector(new InspectorTarget(
             InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
 
         vm.HasGroup.Should().BeTrue();
         vm.Group!.Title.Should().Be("Team");
-        vm.Group.CurrentEpoch.Should().Be(7u);
         vm.Group.IsLocalPersonaAdmin.Should().BeTrue();
         vm.Group.Members.Should().HaveCount(2);
         vm.Group.Members.Single(m => m.MemberId == bobId).CanEvict.Should().BeTrue(

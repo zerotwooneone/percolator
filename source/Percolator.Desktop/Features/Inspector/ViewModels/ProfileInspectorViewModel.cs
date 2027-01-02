@@ -47,7 +47,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private readonly IPeerContactQueryService _peerContactQuery;
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IGroupMemberQueryService _groupMembers;
-    private readonly IGroupEpochQueryService _groupEpochs;
     private readonly IGroupProfileQueryService _groupProfile;
     private readonly IConversationMuteStateService _mute;
     private readonly IInspectorActionService _actions;
@@ -114,7 +113,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         IPeerContactQueryService peerContactQuery,
         IPersonaAvatarCache avatarCache,
         IGroupMemberQueryService groupMembers,
-        IGroupEpochQueryService groupEpochs,
         IGroupProfileQueryService groupProfile,
         IConversationMuteStateService mute,
         IInspectorActionService actions,
@@ -135,7 +133,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _groupMembers = groupMembers ?? throw new ArgumentNullException(nameof(groupMembers));
-        _groupEpochs = groupEpochs ?? throw new ArgumentNullException(nameof(groupEpochs));
         _groupProfile = groupProfile ?? throw new ArgumentNullException(nameof(groupProfile));
         _mute = mute ?? throw new ArgumentNullException(nameof(mute));
         _actions = actions ?? throw new ArgumentNullException(nameof(actions));
@@ -394,7 +391,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             .FirstOrDefault(c => c.ConversationId == channelId);
         var profile = await _groupProfile.GetGroupProfileAsync(channelId).ConfigureAwait(true);
         var members = await _groupMembers.GetGroupMembersAsync(channelId).ConfigureAwait(true);
-        var epoch = await _groupEpochs.GetCurrentEpochAsync(channelId).ConfigureAwait(true);
         var memberProfiles = await _actions.GetPeerProfilesAsync(
             persona.IdentityId, members.Select(m => m.MemberId).ToList()).ConfigureAwait(true);
         var groupAvatar = profile?.Avatar is GroupAvatarState.Custom
@@ -461,7 +457,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             AvatarBytes = groupAvatar,
             RelayDisplayName = relay?.DisplayName,
             RelayIdentityId = conversation?.RelayId,
-            CurrentEpoch = epoch,
             IsLocalPersonaAdmin = isAdmin,
             Members = items
         };

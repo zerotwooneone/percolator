@@ -53,18 +53,6 @@
                             Spacing="8"
                             VerticalAlignment="Center">
 
-                    <!-- Persisted disappearing-message timer (A3) -->
-                    <StackPanel Orientation="Horizontal"
-                                Spacing="4"
-                                VerticalAlignment="Center"
-                                IsVisible="{Binding IsExpiringMessagesEnabled}">
-                        <TextBlock Text="⏱" FontSize="12" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding ExpiringTimerLabel}"
-                                   Theme="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
-
                     <!-- Introduce Contact (direct conversations only) -->
                     <Button FontSize="12"
                             Padding="8,4"

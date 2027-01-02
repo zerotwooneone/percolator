@@ -75,7 +75,6 @@ public sealed record GroupInspectorModel
     public required string Title { get; init; }
     public string? RelayDisplayName { get; init; }
     public PublicIdentityId? RelayIdentityId { get; init; }
-    public uint? CurrentEpoch { get; init; }
     public bool IsLocalPersonaAdmin { get; init; }
     public string? Description { get; init; }
     /// <summary>Decrypted group avatar PNG bytes; null renders the identicon fallback.</summary>

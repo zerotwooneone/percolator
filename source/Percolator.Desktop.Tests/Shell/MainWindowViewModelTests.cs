@@ -144,7 +144,6 @@ public sealed class MainWindowViewModelTests
             new Mock<Percolator.Application.Ports.IPeerContactQueryService>().Object,
             new Mock<IPersonaAvatarCache>().Object,
             new Mock<Percolator.Apps.Chat.Features.Groups.IGroupMemberQueryService>().Object,
-            new Mock<Percolator.Apps.Chat.Features.Groups.IGroupEpochQueryService>().Object,
             new Mock<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>().Object,
             new Mock<IConversationMuteStateService>().Object,
             new Mock<IInspectorActionService>().Object,

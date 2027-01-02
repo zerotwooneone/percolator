@@ -69,7 +69,7 @@ Displays all conversations hosted on the **currently selected Relay** in the Lef
 ### 3. Content Area (Conversation & Messaging Experience)
 
 - **Header**:
-  - Shows conversation display name, avatar, disappearing message timer indicator, and active status. (Every conversation is relay-routed, so no routing badge is shown.)
+  - Shows conversation display name, avatar, and active status. (Every conversation is relay-routed, so no routing badge is shown.)
   - **Pending Acceptance Banner**: For outbound-pending 1-to-1 connections, displays an informational banner: *"Waiting for peer to accept connection request."*
   - The header title is not clickable; a top-right icon button (or `Ctrl+I`) toggles the **Right-Anchored Profile, Group & Relay Inspector**.
 - **Empty State (Content Area)**:
@@ -114,7 +114,7 @@ Clicking a conversation header, selecting *"View Profile"* / *"Relay Details"*, 
     - *"Delete Contact"* (purges channels, sessions, routing capabilities, profile, and contact state).
 
 - **Group V2 Inspector**:
-  - Shows Group Name, Avatar, hosting Relay pill, current SenderKey Epoch badge, Disappearing Message timer (editable by Admins, read-only for Members), **Shared Files** shelf, **Member Roster** (with Admin / Member badges; clicking a member inspects that peer), and Group actions (**Invite Member**, Admin **Evict Member**, **Leave Group**).
+  - Shows Group Name, Avatar, hosting Relay pill, Disappearing Message timer (editable by Admins, read-only for Members), **Shared Files** shelf, **Member Roster** (with Admin / Member badges; clicking a member inspects that peer), and Group actions (**Invite Member**, Admin **Evict Member**, **Leave Group**).
 
 - **Relay Inspector**:
   - Shows Relay display name, endpoint URI, `RelayIdentityId` & pinned `RelaySigningPublicKey` fingerprint, Self-Hosted vs. Remote badge, connection status, roundtrip latency, active mailbox status for the current persona, and *"Remove Relay"*.

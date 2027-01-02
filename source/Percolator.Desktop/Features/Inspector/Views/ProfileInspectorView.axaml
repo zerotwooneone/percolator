@@ -210,17 +210,12 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
-                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
-                                <TextBlock Text="{Binding Group.CurrentEpoch, StringFormat='Epoch {0}', FallbackValue='Epoch —'}" FontSize="11" />
-                            </Border>
-                            <Border IsVisible="{Binding Group.RelayDisplayName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
-                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
-                                <TextBlock Text="{Binding Group.RelayDisplayName}" FontSize="11" />
-                            </Border>
-                        </StackPanel>
+                        <Border IsVisible="{Binding Group.RelayDisplayName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                HorizontalAlignment="Left"
+                                CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
+                                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
+                            <TextBlock Text="{Binding Group.RelayDisplayName}" FontSize="11" />
+                        </Border>
 
                         <StackPanel Spacing="4">
                             <TextBlock Text="Disappearing messages" FontSize="11"
