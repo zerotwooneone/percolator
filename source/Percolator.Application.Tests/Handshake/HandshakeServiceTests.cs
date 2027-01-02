@@ -205,6 +205,33 @@ public sealed class HandshakeServiceTests
             OneTimePreKey: opkPair.PublicKey);
     }
 
+    private PreKeyBundle CreateAlicePreKeyBundle()
+    {
+        var spkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var opkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+        using (spkPair.PrivateKey)
+        using (opkPair.PrivateKey)
+        using (pqPriv)
+        {
+            var spkSig = _cryptoEngine.SignEd25519(_alicePrivKey, spkPair.PublicKey.Span);
+            var pqSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_alicePrivKey, pqPub.Span));
+
+            return new PreKeyBundle(
+                _aliceDeviceId,
+                RegistrationId.GenerateRandom(),
+                _aliceIdentityKey,
+                spkPair.PublicKey,
+                DeviceLinkProof.FromBytes(spkSig),
+                SignedPreKeyId.First,
+                new PqPreKeyId(7),
+                pqPub,
+                pqSig,
+                OneTimePreKeyId: 42,
+                OneTimePreKey: opkPair.PublicKey);
+        }
+    }
+
     /// <summary>Stores the bundle's ECC and PQ one-time pre-keys in Bob's local store.</summary>
     private async Task StoreBobPreKeysAsync(
         PreKeyBundle bobBundle,
@@ -936,6 +963,49 @@ public sealed class HandshakeServiceTests
         result.IsSuccess.Should().BeTrue();
         _payloadSender.SentPayloads.Should().BeEmpty();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_SimultaneousInitiationTieBreakLoss_ArchivesAndSuppressesShareBack()
+    {
+        // Arrange: Bob's own unacknowledged initiation (LocalNew) occupies the active
+        // slot; Alice's simultaneous initiation that loses the InitiatorBaseKey
+        // tie-break commits Archived and must not emit a redundant share-back.
+        // ApplicationTestCryptoEngine derives ephemeral keys from a monotonic counter,
+        // so building Alice's envelope before Bob's X3DH init guarantees her
+        // SenderEphemeralKey is lexicographically smaller (loses the tie-break).
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+        var envelope = BuildAliceEnvelope(bobBundle, "alice hello"u8.ToArray());
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        var initiate = await _handshakeInitiator.InitiateHandshakeAsync(
+            _bobId,
+            _bobDeviceId,
+            _aliceId,
+            relayEndpoint,
+            TestRelayIdentityId,
+            CreateAlicePreKeyBundle(),
+            AppId.Chat,
+            "bob hello"u8.ToArray());
+        initiate.IsSuccess.Should().BeTrue();
+
+        var recordBefore = await _sessionRepo.GetRecordAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        var bobInitiatorBaseKey = recordBefore!.ActiveSession!.InitiatorBaseKey;
+        envelope.SenderEphemeralKey.Span.SequenceCompareTo(bobInitiatorBaseKey.Span)
+            .Should().BeLessThanOrEqualTo(0, "Alice's initiation must lose the tie-break to land Archived");
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: session archived, Bob's in-flight initiation still active, no share-back.
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        var record = await _sessionRepo.GetRecordAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        record!.ActiveSession!.InitiatorBaseKey.Span.SequenceEqual(bobInitiatorBaseKey.Span).Should().BeTrue();
+        record.ArchivedSessions.Should().HaveCount(1);
     }
 
     [Test]
