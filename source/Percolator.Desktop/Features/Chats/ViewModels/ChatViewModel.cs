@@ -1425,7 +1425,10 @@ public sealed partial class ChatViewModel : ViewModelBase
         var blob = attachment.Attachment.OutOfBandReference;
         var inline = attachment.Attachment.InlineBytes;
 
-        if (blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
+        // Skip the consent prompt when the blob is already local — DownloadBlobAsync
+        // serves it from cache with zero network traffic [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
+        if (!attachment.IsCachedLocally
+            && blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
             && !IsLinkedRelayUri(blob.RelayEndpointUri))
         {
             var result = await _dialogService.ShowAsync(new DialogRequest(
@@ -1439,9 +1442,14 @@ public sealed partial class ChatViewModel : ViewModelBase
             }
         }
 
-        var folder = await _filePickerService
-            .PickFolderAsync($"Save {attachment.SuggestedFileName} to").ConfigureAwait(true);
-        if (string.IsNullOrEmpty(folder))
+        var extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
+        var savedPath = await _filePickerService.SaveFileAsync(
+                $"Save {attachment.DisplayName}",
+                attachment.SuggestedFileName,
+                extension,
+                AttachmentFileNames.TypeLabel(attachment.MimeType))
+            .ConfigureAwait(true);
+        if (string.IsNullOrEmpty(savedPath))
         {
             return;
         }
@@ -1477,10 +1485,9 @@ public sealed partial class ChatViewModel : ViewModelBase
 
             await using (content)
             {
-                var path = Path.Combine(folder, attachment.SuggestedFileName);
                 await OffUiThread.RunAsync(async t =>
                 {
-                    await using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await using var file = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None);
                     await content.CopyToAsync(file, t).ConfigureAwait(false);
                 }).ConfigureAwait(true);
             }
@@ -1492,7 +1499,7 @@ public sealed partial class ChatViewModel : ViewModelBase
                     : a)
                 .ToList();
 
-            _toastService.Show($"Saved {attachment.SuggestedFileName}", ToastKind.Success);
+            _toastService.Show($"Saved {Path.GetFileName(savedPath)}", ToastKind.Success);
         }
         catch (Exception ex)
         {

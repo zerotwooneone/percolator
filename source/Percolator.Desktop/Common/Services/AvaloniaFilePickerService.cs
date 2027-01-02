@@ -66,4 +66,45 @@ public sealed class AvaloniaFilePickerService : IFilePickerService
             return null;
         });
     }
+
+    public async Task<string?> SaveFileAsync(
+        string title,
+        string suggestedFileName,
+        string? defaultExtension = null,
+        string? fileTypeLabel = null,
+        CancellationToken ct = default)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                var topLevel = desktop.Windows.FirstOrDefault(w => w.IsActive) ?? desktop.MainWindow;
+                if (topLevel?.StorageProvider is { } storage)
+                {
+                    var extension = defaultExtension?.TrimStart('.');
+                    var fileTypes = new List<FilePickerFileType>();
+                    if (!string.IsNullOrEmpty(extension))
+                    {
+                        fileTypes.Add(new FilePickerFileType(fileTypeLabel ?? extension.ToUpperInvariant())
+                        {
+                            Patterns = new[] { $"*.{extension}" }
+                        });
+                    }
+                    fileTypes.Add(FilePickerFileTypes.All);
+
+                    var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+                    {
+                        Title = title,
+                        SuggestedFileName = suggestedFileName,
+                        DefaultExtension = extension,
+                        FileTypeChoices = fileTypes,
+                        ShowOverwritePrompt = true
+                    }).ConfigureAwait(false);
+
+                    return file?.TryGetLocalPath();
+                }
+            }
+            return null;
+        });
+    }
 }
