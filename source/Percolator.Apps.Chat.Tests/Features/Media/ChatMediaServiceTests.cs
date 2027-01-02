@@ -29,7 +29,19 @@ public class ChatMediaServiceTests
     [TestCase("video_record.mp4", "video/mp4", null)]
     [TestCase("audio_memo.aac", "audio/aac", null)]
     [TestCase("../../../passwords.txt", "text/plain", "passwords.txt")]
+    [TestCase("..\\..\\evil.exe", "application/octet-stream", "evil.exe")]
     [TestCase("annual_report.pdf", "application/pdf", "annual_report.pdf")]
+    [TestCase("", "text/plain", null)]
+    [TestCase("   ", "text/plain", null)]
+    [TestCase("..", "application/octet-stream", null)]
+    [TestCase("CON", "application/octet-stream", null)]
+    [TestCase("con.txt", "text/plain", null)]
+    [TestCase("NUL", "application/octet-stream", null)]
+    [TestCase("COM7", "application/octet-stream", null)]
+    [TestCase("LPT2.docx", "application/pdf", null)]
+    [TestCase("evi\x07l.exe", "application/octet-stream", null)]
+    [TestCase("readme.txt ", "text/plain", "readme.txt")]
+    [TestCase("report.pdf.", "application/pdf", "report.pdf")]
     public void SanitizeFileName_StripsMediaFilenamesAndSanitizesDocuments(string? inputFileName, string contentType, string? expectedFileName)
     {
         var sanitized = _sut.SanitizeFileName(inputFileName, contentType);

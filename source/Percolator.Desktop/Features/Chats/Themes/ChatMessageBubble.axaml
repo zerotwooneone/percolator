@@ -150,18 +150,17 @@
                                                                VerticalAlignment="Center"
                                                                FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
                                                     <StackPanel>
-                                                        <TextBlock Text="{Binding FileName}"
+                                                        <TextBlock Text="{Binding DisplayName}"
                                                                    FontSize="12"
                                                                    FontWeight="Medium" />
                                                         <TextBlock Text="{Binding SizeText}"
                                                                    FontSize="10"
                                                                    Opacity="0.7" />
                                                     </StackPanel>
-                                                    <TextBlock Text="Download"
+                                                    <TextBlock Text="{Binding ActionText}"
                                                                FontSize="11"
                                                                FontWeight="SemiBold"
-                                                               VerticalAlignment="Center"
-                                                               IsVisible="{Binding RequiresDownload}" />
+                                                               VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                         </DataTemplate>

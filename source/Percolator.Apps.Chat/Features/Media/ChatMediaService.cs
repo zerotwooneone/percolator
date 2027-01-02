@@ -22,6 +22,16 @@ public sealed class ChatMediaService
     public string? SanitizeFileName(string? fileName, string contentType) =>
         SanitizeMediaFileName(fileName, contentType);
 
+    private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+
+    // Windows device names are reserved even with an extension ("CON.txt" still opens CON).
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     public static string? SanitizeMediaFileName(string? fileName, string contentType)
     {
         if (string.IsNullOrWhiteSpace(fileName))
@@ -40,7 +50,42 @@ public sealed class ChatMediaService
 
         string normalized = fileName.Replace('\\', '/');
         string baseName = Path.GetFileName(normalized);
-        return string.IsNullOrWhiteSpace(baseName) ? null : baseName;
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            return null;
+        }
+
+        // Hostile/invalid names collapse to null so callers fall back to a generated name.
+        if (baseName.IndexOfAny(InvalidFileNameChars) >= 0 || ContainsControlChar(baseName))
+        {
+            return null;
+        }
+
+        // Windows rejects trailing dots/spaces on file names.
+        baseName = baseName.TrimEnd(' ', '.');
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            return null;
+        }
+
+        if (ReservedDeviceNames.Contains(Path.GetFileNameWithoutExtension(baseName)))
+        {
+            return null;
+        }
+
+        return baseName;
+    }
+
+    private static bool ContainsControlChar(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public DomainResult<MediaAttachmentDto> PrepareInlineAttachment(
