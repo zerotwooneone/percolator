@@ -23,7 +23,7 @@ public interface IInspectorActionService
     Task<DomainResult> SetGroupDisappearingTimerAsync(ChannelId channelId, PublicIdentityId actorId, uint? seconds, CancellationToken ct = default);
     Task<DomainResult> RenameGroupAsync(ChannelId channelId, PublicIdentityId actorId, string newTitle, CancellationToken ct = default);
     Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId actorId, PublicIdentityId targetId, CancellationToken ct = default);
-    Task<DomainResult<InvitationId>> InviteGroupMemberAsync(ChannelId channelId, PublicIdentityId actorId, PublicIdentityId inviteeId, CancellationToken ct = default);
+    Task<DomainResult<InvitationId>> InviteGroupMemberAsync(ChannelId channelId, PublicIdentityId actorId, PublicIdentityId inviteeId, ChannelRole role, CancellationToken ct = default);
 
     /// <summary>Admin-only member role mutation (promote to / demote from <see cref="ChannelRole.Admin"/>).</summary>
     Task<DomainResult> ChangeGroupMemberRoleAsync(

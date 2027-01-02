@@ -131,12 +131,12 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
     }
 
     public async Task<DomainResult<InvitationId>> InviteGroupMemberAsync(
-        ChannelId channelId, PublicIdentityId actorId, PublicIdentityId inviteeId, CancellationToken ct = default)
+        ChannelId channelId, PublicIdentityId actorId, PublicIdentityId inviteeId, ChannelRole role, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
         return await OffUiThread.RunAsync(
             t => scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
-                .InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, actorId, inviteeId), t).AsTask(), ct)
+                .InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, actorId, inviteeId, role), t).AsTask(), ct)
             .ConfigureAwait(false);
     }
 

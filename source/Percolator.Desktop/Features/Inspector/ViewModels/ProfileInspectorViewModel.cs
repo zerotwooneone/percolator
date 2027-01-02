@@ -56,6 +56,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private readonly IWindowManager _windows;
     private readonly IFilePickerService _filePicker;
     private readonly IImageDownscalerService _imageDownscaler;
+    private readonly IToastService _toastService;
     private readonly TimeProvider _time;
     private readonly ILogger<ProfileInspectorViewModel> _logger;
 
@@ -101,6 +102,10 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     [ObservableProperty]
     private bool _showInviteEmptyState;
 
+    /// <summary>Reentry guard — both invite commands funnel through <see cref="InviteAsync"/>.</summary>
+    [ObservableProperty]
+    private bool _isInviteBusy;
+
     public ProfileInspectorViewModel(
         IShellNavigationStateService navigation,
         ICurrentPersonaService currentPersona,
@@ -118,6 +123,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         IWindowManager windows,
         IFilePickerService filePicker,
         IImageDownscalerService imageDownscaler,
+        IToastService toastService,
         IEventSubscriber eventSubscriber,
         TimeProvider time,
         ILogger<ProfileInspectorViewModel> logger)
@@ -138,6 +144,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
         _imageDownscaler = imageDownscaler ?? throw new ArgumentNullException(nameof(imageDownscaler));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -839,21 +846,45 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task InviteMemberAsync(PeerInviteCandidateModel? candidate, CancellationToken ct)
+    private async Task InviteMemberAsync(PeerInviteCandidateModel? candidate, CancellationToken ct) =>
+        await InviteAsync(candidate, ChannelRole.Member, ct).ConfigureAwait(true);
+
+    [RelayCommand]
+    private async Task InviteMemberAsAdminAsync(PeerInviteCandidateModel? candidate, CancellationToken ct) =>
+        await InviteAsync(candidate, ChannelRole.Admin, ct).ConfigureAwait(true);
+
+    /// <summary>
+    /// Shared invite path for member/admin grants. <c>IsInviteBusy</c> disables the flyout list —
+    /// the toast echoes the granted role so a misclick is immediately visible. Role authorization
+    /// stays domain-side in <c>InviteGroupMemberCommand</c>'s handler; <c>Group.IsLocalPersonaAdmin</c>
+    /// gates visibility only.
+    /// </summary>
+    private async Task InviteAsync(PeerInviteCandidateModel? candidate, ChannelRole role, CancellationToken ct)
     {
         var persona = _currentPersona.CurrentPersona;
-        if (persona == null || Group is null || candidate is null) return;
+        if (persona == null || Group is null || candidate is null || IsInviteBusy) return;
 
-        var result = await _actions.InviteGroupMemberAsync(
-            Group.ChannelId, persona.IdentityId, candidate.PeerId, ct).ConfigureAwait(true);
-        if (result.IsFailure)
+        try
         {
-            ErrorMessage = result.Error.Description;
-            return;
-        }
+            IsInviteBusy = true;
+            var result = await _actions.InviteGroupMemberAsync(
+                Group.ChannelId, persona.IdentityId, candidate.PeerId, role, ct).ConfigureAwait(true);
+            if (result.IsFailure)
+            {
+                ErrorMessage = result.Error.Description;
+                return;
+            }
 
-        ErrorMessage = null;
-        InviteCandidates.Remove(candidate);
+            ErrorMessage = null;
+            InviteCandidates.Remove(candidate);
+            _toastService.Show(
+                $"Invited {candidate.DisplayName}{(role == ChannelRole.Admin ? " as admin" : "")}",
+                ToastKind.Success);
+        }
+        finally
+        {
+            IsInviteBusy = false;
+        }
     }
 
     [RelayCommand]

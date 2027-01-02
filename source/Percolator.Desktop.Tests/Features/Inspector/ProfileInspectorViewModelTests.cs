@@ -159,6 +159,7 @@ public sealed class ProfileInspectorViewModelTests
         _windowsMock.Object,
         _filePickerMock.Object,
         new ImageDownscalerService(),
+        Mock.Of<IToastService>(),
         _eventBus,
         TimeProvider.System,
         NullLogger<ProfileInspectorViewModel>.Instance);
@@ -373,6 +374,39 @@ public sealed class ProfileInspectorViewModelTests
 
         vm.InviteCandidates.Should().BeEmpty();
         vm.ShowInviteEmptyState.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task InviteMemberAsAdmin_PassesAdminRoleToActionService()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var candidateId = PublicIdentityId.New();
+        var candidate = new Percolator.Desktop.Features.Inspector.Models.PeerInviteCandidateModel(
+            candidateId, "Bob", null);
+        vm.InviteCandidates.Add(candidate);
+        _actionsMock
+            .Setup(a => a.InviteGroupMemberAsync(
+                channelId, _personaId, candidateId, ChannelRole.Admin, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>.Success(
+                Percolator.Apps.Chat.Features.GroupInvitations.InvitationId.New()));
+
+        await vm.InviteMemberAsAdminCommand.ExecuteAsync(candidate);
+
+        _actionsMock.Verify(a => a.InviteGroupMemberAsync(
+            channelId, _personaId, candidateId, ChannelRole.Admin, It.IsAny<CancellationToken>()));
+        vm.InviteCandidates.Should().BeEmpty();
+        vm.IsInviteBusy.Should().BeFalse();
     }
 
     [Test]

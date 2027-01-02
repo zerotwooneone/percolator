@@ -153,6 +153,7 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             new Mock<Percolator.Desktop.Common.Services.IFilePickerService>().Object,
             new Mock<IImageDownscalerService>().Object,
+            new Mock<Percolator.Desktop.Common.Services.IToastService>().Object,
             eventBus,
             TimeProvider.System,
             NullLogger<ProfileInspectorViewModel>.Instance);
