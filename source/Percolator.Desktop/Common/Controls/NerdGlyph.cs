@@ -36,7 +36,7 @@ public enum NerdGlyph
     AccountSwitch = 0xF0019,    // md-account_switch
     AccountEdit = 0xF06BC,      // md-account_edit
     Account = 0xF0004,          // md-account
-    AccountGroup = 0xF0009,     // md-account_group
+    AccountGroup = 0xF0849,     // md-account_group
     Crown = 0xF011D,            // md-crown
     AccountMultiplePlus = 0xF0800, // md-account_multiple_plus
     PackageVariant = 0xF03D7,   // md-package_variant

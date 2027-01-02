@@ -6,6 +6,7 @@
              xmlns:m="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
+             xmlns:converters="using:Percolator.Desktop.Common.Converters"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatsSidebarView"
              x:DataType="vm:ChatsSidebarViewModel">
 
@@ -87,7 +88,7 @@
                         <Button Classes="icon compact"
                                 ToolTip.Tip="Create group"
                                 Command="{Binding OpenCreateGroupOnRelayCommand}">
-                            <controls:NerdIcon GlyphType="AccountGroup" FontSize="12" />
+                            <controls:NerdIcon GlyphType="AccountMultiplePlus" FontSize="12" />
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -169,15 +170,23 @@
                                             </Border>
                                         </Grid>
 
-                                        <!-- Name, pin, snippet & pending status -->
+                                        <!-- Name, mute/pin/timestamp, snippet & pending status -->
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <Grid ColumnDefinitions="*,Auto,Auto">
+                                            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
                                                 <TextBlock Grid.Column="0"
                                                            Text="{Binding DisplayName}"
                                                            Theme="{StaticResource BodyStrongTextBlockStyle}"
                                                            TextTrimming="CharacterEllipsis" />
 
                                                 <controls:NerdIcon Grid.Column="1"
+                                                                   GlyphType="BellOff"
+                                                                   FontSize="10"
+                                                                   VerticalAlignment="Center"
+                                                                   Margin="4,0,0,0"
+                                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                                   IsVisible="{Binding IsMuted}" />
+
+                                                <controls:NerdIcon Grid.Column="2"
                                                                    GlyphType="Pin"
                                                                    FontSize="10"
                                                                    VerticalAlignment="Center"
@@ -185,8 +194,15 @@
                                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                                                    IsVisible="{Binding IsPinned}" />
 
+                                                <TextBlock Grid.Column="3"
+                                                           Text="{Binding LastActivityUtc, Converter={x:Static converters:RelativeTimeConverter.Instance}}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                           Margin="4,0,0,0"
+                                                           VerticalAlignment="Center" />
+
                                                 <!-- Pending pill -->
-                                                <Border Grid.Column="2"
+                                                <Border Grid.Column="4"
                                                         Background="{DynamicResource SystemFillColorCautionBrush}"
                                                         CornerRadius="4"
                                                         Padding="4,1"
