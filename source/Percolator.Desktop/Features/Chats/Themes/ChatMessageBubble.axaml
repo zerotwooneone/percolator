@@ -107,21 +107,17 @@
 
                                 <!-- Reply-quote card: click jumps to / flashes the parent -->
                                 <Button Name="PART_ReplyQuote"
-                                        Classes="plain"
+                                        Classes="plain ReplyQuote"
                                         Command="{Binding JumpToReplyTargetCommand}"
                                         IsVisible="{Binding HasReplyPreview}"
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Left"
-                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                                        BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
-                                        BorderThickness="3,0,0,0"
-                                        CornerRadius="{StaticResource ControlCornerRadius}"
                                         Padding="8,6">
                                     <StackPanel>
-                                        <TextBlock Text="{Binding ReplyPreview.ParentAuthorDisplayName}"
+                                        <TextBlock Classes="ReplyQuoteAuthor"
+                                                   Text="{Binding ReplyPreview.ParentAuthorDisplayName}"
                                                    FontSize="11"
                                                    FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource AccentFillColorDefaultBrush}"
                                                    TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding ReplyPreview.Snippet}"
                                                    FontSize="12"
@@ -189,8 +185,6 @@
 
                                 <!-- Link-preview card: display-only, never fetches. -->
                                 <Border Name="PART_LinkPreview"
-                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}"
-                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1"
                                         CornerRadius="{StaticResource ControlCornerRadius}"
                                         Padding="8,6"
@@ -205,9 +199,9 @@
                                                    Opacity="0.8"
                                                    TextWrapping="Wrap"
                                                    MaxLines="3" />
-                                        <TextBlock Text="{Binding LinkPreview.CanonicalUrl}"
+                                        <TextBlock Classes="LinkPreviewUrl"
+                                                   Text="{Binding LinkPreview.CanonicalUrl}"
                                                    FontSize="10"
-                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                                    TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </Border>
@@ -316,10 +310,9 @@
                                        VerticalAlignment="Center" />
                             <Button Content="Retry"
                                     Command="{Binding RetrySendCommand}"
-                                    Classes="plain"
+                                    Classes="plain RetryAction"
                                     FontSize="11"
                                     FontWeight="SemiBold"
-                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                     Padding="4,1"
                                     VerticalAlignment="Center" />
                         </StackPanel>
@@ -536,6 +529,70 @@
             <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+
+        <!-- Reply-quote card (direct template part — ^ /template/ reaches it). The left
+             stripe + author name use accent on incoming and on-accent on outgoing so they
+             can't go blue-on-blue. Hover/press ride the button's ContentPresenter. -->
+        <Style Selector="^ /template/ Button#PART_ReplyQuote">
+            <Setter Property="BorderThickness" Value="3,0,0,0" />
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="^:incoming /template/ Button#PART_ReplyQuote">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ Button#PART_ReplyQuote:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ Button#PART_ReplyQuote:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorDisabledBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorDisabledBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ TextBlock.ReplyQuoteAuthor">
+            <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ TextBlock.ReplyQuoteAuthor">
+            <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+
+        <!-- Link-preview card: subtle surface + on-accent URL on outgoing bubbles. -->
+        <Style Selector="^:incoming /template/ Border#PART_LinkPreview">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ Border#PART_LinkPreview">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+        </Style>
+        <Style Selector="^:incoming /template/ TextBlock.LinkPreviewUrl">
+            <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+        </Style>
+        <Style Selector="^:outgoing /template/ TextBlock.LinkPreviewUrl">
+            <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+
+        <!-- Failed-send Retry action: critical color now comes from the theme (was inline
+             Foreground masking hover/press triggers). -->
+        <Style Selector="^ /template/ Button.RetryAction">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="^ /template/ Button.RetryAction:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^ /template/ Button.RetryAction:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
         </Style>
 
     </ControlTheme>
