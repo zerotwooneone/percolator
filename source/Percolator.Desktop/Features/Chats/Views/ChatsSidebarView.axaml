@@ -63,33 +63,33 @@
                                       IsChecked="{Binding IsFilterAll, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
                                       CommandParameter="{x:Static m:ConversationListFilter.All}">
-                            <controls:NerdIcon GlyphType="FormatListBulleted" FontSize="12" />
+                            <controls:NerdIcon GlyphType="FormatListBulleted" />
                         </ToggleButton>
                         <ToggleButton Classes="icon compact"
                                       ToolTip.Tip="Direct messages only"
                                       IsChecked="{Binding IsFilterDirect, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
                                       CommandParameter="{x:Static m:ConversationListFilter.Direct}">
-                            <controls:NerdIcon GlyphType="Account" FontSize="12" />
+                            <controls:NerdIcon GlyphType="Account" />
                         </ToggleButton>
                         <ToggleButton Classes="icon compact"
                                       ToolTip.Tip="Groups only"
                                       IsChecked="{Binding IsFilterGroups, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
                                       CommandParameter="{x:Static m:ConversationListFilter.Groups}">
-                            <controls:NerdIcon GlyphType="AccountGroup" FontSize="12" />
+                            <controls:NerdIcon GlyphType="AccountGroup" />
                         </ToggleButton>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
                         <Button Classes="icon compact"
                                 ToolTip.Tip="Add connection"
                                 Command="{Binding OpenConnectOnRelayCommand}">
-                            <ui:FASymbolIcon Symbol="Add" FontSize="12" />
+                            <ui:FASymbolIcon Symbol="Add" />
                         </Button>
                         <Button Classes="icon compact"
                                 ToolTip.Tip="Create group"
                                 Command="{Binding OpenCreateGroupOnRelayCommand}">
-                            <controls:NerdIcon GlyphType="AccountMultiplePlus" FontSize="12" />
+                            <controls:NerdIcon GlyphType="AccountMultiplePlus" />
                         </Button>
                     </StackPanel>
                 </Grid>

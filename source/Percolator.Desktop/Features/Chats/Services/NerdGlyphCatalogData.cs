@@ -10,7 +10,7 @@ using Percolator.Desktop.Common.Controls;
 /// codepoints rendered by the FiraCode Nerd Font Mono fallback family; keeping them
 /// as hex codepoints (instead of literal characters) makes each mapping auditable.
 /// Enum-backed entries reuse <see cref="NerdGlyph"/>, whose codepoints are already
-/// verified against Assets/Fonts/FiraCodeNerdFontMono-Regular.ttf. The remaining
+/// verified against Assets/Fonts/FiraCodeNerdFontPropo-Regular.ttf. The remaining
 /// codepoints follow the canonical Nerd Font mappings (fa-* in U+F000+, md-* in
 /// U+F0001+, cod-* in U+EA60+) and are annotated for a font-cmap audit.
 /// </summary>

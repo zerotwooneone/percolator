@@ -261,19 +261,19 @@
                                         Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="React with emoji…">
-                                    <common:NerdIcon GlyphType="EmoticonOutline" FontSize="14" />
+                                    <common:NerdIcon GlyphType="EmoticonOutline" />
                                 </Button>
                                 <Button Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="Reply"
                                         Command="{Binding ReplyCommand}">
-                                    <common:NerdIcon GlyphType="Reply" FontSize="14" />
+                                    <common:NerdIcon GlyphType="Reply" />
                                 </Button>
                                 <Button Name="PART_MoreActions"
                                         Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="More actions">
-                                    <common:NerdIcon GlyphType="DotsHorizontal" FontSize="14" />
+                                    <common:NerdIcon GlyphType="DotsHorizontal" />
                                     <Button.Flyout>
                                         <MenuFlyout x:DataType="vm:ChatMessageViewModel">
                                             <MenuItem Header="React" Command="{Binding AddReactionCommand}" CommandParameter="👍" />

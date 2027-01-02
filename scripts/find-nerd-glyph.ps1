@@ -22,7 +22,7 @@ param(
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $FontPath) {
-    $FontPath = Join-Path $scriptDir '..\source\Percolator.Desktop\Assets\Fonts\FiraCodeNerdFontMono-Regular.ttf'
+    $FontPath = Join-Path $scriptDir '..\source\Percolator.Desktop\Assets\Fonts\FiraCodeNerdFontPropo-Regular.ttf'
 }
 
 Set-StrictMode -Version Latest

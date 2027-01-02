@@ -3,7 +3,7 @@ namespace Percolator.Desktop.Common.Controls;
 /// <summary>
 /// Strongly-typed Nerd Font glyph definitions for P2P mesh network, routing, security, and telemetry iconography.
 /// </summary>
-// Codepoints verified against Assets/Fonts/FiraCodeNerdFontMono-Regular.ttf cmap
+// Codepoints verified against Assets/Fonts/FiraCodeNerdFontPropo-Regular.ttf cmap
 // (glyph names annotated per member — audit is a comment diff, not a font parse).
 public enum NerdGlyph
 {

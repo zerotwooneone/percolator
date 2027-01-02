@@ -12,7 +12,7 @@ public class NerdIcon : FAFontIcon
     public static readonly StyledProperty<NerdGlyph> GlyphTypeProperty =
         AvaloniaProperty.Register<NerdIcon, NerdGlyph>(nameof(GlyphType), NerdGlyph.None);
 
-    public static readonly FontFamily DefaultNerdFont = new("avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Mono, FiraCode Nerd Font, Consolas, monospace");
+    public static readonly FontFamily DefaultNerdFont = new("avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Propo, FiraCode Nerd Font, Consolas, monospace");
 
     static NerdIcon()
     {

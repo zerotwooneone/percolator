@@ -36,7 +36,7 @@
                         Command="{Binding DismissBannerCommand}"
                         ToolTip.Tip="Dismiss"
                         VerticalAlignment="Center">
-                    <common:NerdIcon GlyphType="Close" FontSize="12" />
+                    <common:NerdIcon GlyphType="Close" />
                 </Button>
             </Grid>
         </Border>
@@ -199,7 +199,7 @@
                                                         ToolTip.Tip="Manage exchange"
                                                         Command="{Binding $parent[UserControl].((vm:IdentityGateViewModel)DataContext).ManageExchangeCommand}"
                                                         CommandParameter="{Binding}">
-                                                    <common:NerdIcon GlyphType="Cog" FontSize="14" />
+                                                    <common:NerdIcon GlyphType="Cog" />
                                                 </Button>
                                             </Grid>
 

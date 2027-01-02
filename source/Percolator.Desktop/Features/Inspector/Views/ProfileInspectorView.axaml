@@ -22,7 +22,7 @@
                     <Button Grid.Column="1" Classes="icon"
                             Command="{Binding CloseCommand}"
                             ToolTip.Tip="Close info panel">
-                        <controls:NerdIcon GlyphType="Close" FontSize="14" />
+                        <controls:NerdIcon GlyphType="Close" />
                     </Button>
                 </Grid>
             </Border>
@@ -83,7 +83,7 @@
                                     <Button Grid.Column="1" Classes="icon"
                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).ToggleSafetyNumberCommand}"
                                             ToolTip.Tip="Show/hide safety number">
-                                        <controls:NerdIcon GlyphType="ChevronDown" FontSize="14" />
+                                        <controls:NerdIcon GlyphType="ChevronDown" />
                                     </Button>
                                 </Grid>
 
@@ -290,7 +290,7 @@
                                                                             ToolTip.Tip="Invite as admin"
                                                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).InviteMemberAsAdminCommand}"
                                                                             CommandParameter="{Binding}">
-                                                                        <controls:NerdIcon GlyphType="Crown" FontSize="14" />
+                                                                        <controls:NerdIcon GlyphType="Crown" />
                                                                     </Button>
                                                                 </Grid>
                                                             </DataTemplate>
@@ -339,7 +339,7 @@
                                                         Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).PromoteMemberCommand}"
                                                         CommandParameter="{Binding}"
                                                         IsVisible="{Binding CanPromote}">
-                                                    <controls:NerdIcon GlyphType="ArrowUp" FontSize="12" />
+                                                    <controls:NerdIcon GlyphType="ArrowUp" />
                                                 </Button>
                                                 <!-- Wrapper keeps the reason tooltip reachable while the button is disabled. -->
                                                 <Border ToolTip.Tip="{Binding DemoteDisabledReason, TargetNullValue='Revoke admin', FallbackValue='Revoke admin'}"
@@ -348,7 +348,7 @@
                                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).DemoteMemberCommand}"
                                                             CommandParameter="{Binding}"
                                                             IsEnabled="{Binding IsDemoteEnabled}">
-                                                        <controls:NerdIcon GlyphType="ArrowDown" FontSize="12" />
+                                                        <controls:NerdIcon GlyphType="ArrowDown" />
                                                     </Button>
                                                 </Border>
                                             </StackPanel>
@@ -357,7 +357,7 @@
                                                     Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).EvictMemberCommand}"
                                                     CommandParameter="{Binding}"
                                                     IsVisible="{Binding CanEvict}">
-                                                <controls:NerdIcon GlyphType="Close" FontSize="12" />
+                                                <controls:NerdIcon GlyphType="Close" />
                                             </Button>
                                         </Grid>
                                     </DataTemplate>

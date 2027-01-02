@@ -20,6 +20,14 @@
     <x:Double x:Key="RightSidebarWidth">240</x:Double>
     <x:Double x:Key="InspectorPaneWidth">300</x:Double>
 
+    <!-- Icon-button metrics ([STYLE-007], [STYLE-010]) -->
+    <x:Double x:Key="IconButtonSize">36</x:Double>
+    <x:Double x:Key="IconButtonGlyphSize">20</x:Double>
+    <x:Double x:Key="IconButtonCompactSize">30</x:Double>
+    <x:Double x:Key="IconButtonCompactGlyphSize">18</x:Double>
+    <x:Double x:Key="IconButtonRailSize">44</x:Double>
+    <x:Double x:Key="IconButtonRailGlyphSize">24</x:Double>
+
     <!-- Chat surface tokens (Wave-2 contract: consumed by ChatMessageBubble / ChatTranscriptView / ChatComposer) -->
     <CornerRadius x:Key="ChatBubbleCornerRadius">12</CornerRadius>
     <CornerRadius x:Key="ChatBubbleTailCornerRadius">4</CornerRadius>

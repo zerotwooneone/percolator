@@ -96,7 +96,7 @@
                             Classes.active="{Binding IsInspectorOpen}"
                             Command="{Binding ToggleInspectorCommand}"
                             ToolTip.Tip="Toggle info panel">
-                        <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />
+                        <ui:FASymbolIcon Symbol="ContactInfo" />
                     </Button>
                 </StackPanel>
             </Grid>
@@ -158,7 +158,7 @@
                             Command="{Binding DismissAllCompletedCommand}"
                             IsVisible="{Binding HasDismissibleTransfers}"
                             ToolTip.Tip="Dismiss finished transfers">
-                        <common:NerdIcon GlyphType="Broom" FontSize="12" />
+                        <common:NerdIcon GlyphType="Broom" />
                     </Button>
                 </Grid>
                 <ScrollViewer Grid.Row="1"
@@ -224,43 +224,43 @@
                                             Classes="icon compact"
                                             Command="{Binding PauseCommand}"
                                             ToolTip.Tip="Pause">
-                                        <common:NerdIcon GlyphType="Pause" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Pause" />
                                     </Button>
                                     <Button IsVisible="{Binding IsInFlight}"
                                             Classes="icon compact destructive"
                                             Command="{Binding CancelCommand}"
                                             ToolTip.Tip="Cancel transfer">
-                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Close" />
                                     </Button>
                                     <Button IsVisible="{Binding IsPaused}"
                                             Classes="icon compact"
                                             Command="{Binding ResumeCommand}"
                                             ToolTip.Tip="Resume">
-                                        <common:NerdIcon GlyphType="Play" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Play" />
                                     </Button>
                                     <Button IsVisible="{Binding IsPaused}"
                                             Classes="icon compact destructive"
                                             Command="{Binding CancelCommand}"
                                             ToolTip.Tip="Cancel transfer">
-                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Close" />
                                     </Button>
                                     <Button IsVisible="{Binding HasCompletedLocalOutput}"
                                             Classes="icon compact"
                                             Command="{Binding OpenFolderCommand}"
                                             ToolTip.Tip="Open folder">
-                                        <common:NerdIcon GlyphType="FolderOpen" FontSize="12" />
+                                        <common:NerdIcon GlyphType="FolderOpen" />
                                     </Button>
                                     <Button IsVisible="{Binding HasCompletedLocalOutput}"
                                             Classes="icon compact"
                                             Command="{Binding RevealCommand}"
                                             ToolTip.Tip="Show in file manager">
-                                        <common:NerdIcon GlyphType="Eye" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Eye" />
                                     </Button>
                                     <Button IsVisible="{Binding CanDismiss}"
                                             Classes="icon compact destructive"
                                             Command="{Binding DismissCommand}"
                                             ToolTip.Tip="Dismiss">
-                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Close" />
                                     </Button>
                                 </StackPanel>
 

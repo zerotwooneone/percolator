@@ -29,7 +29,7 @@
                     Command="{Binding LoadRequestsCommand}"
                     ToolTip.Tip="Refresh pending requests"
                     VerticalAlignment="Top">
-                <ui:FASymbolIcon Symbol="Refresh" FontSize="16" />
+                <ui:FASymbolIcon Symbol="Refresh" />
             </Button>
         </Grid>
 

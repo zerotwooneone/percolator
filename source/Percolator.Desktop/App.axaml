@@ -37,11 +37,11 @@
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Embedded Nerd Font for P2P mesh & route telemetry iconography -->
-            <FontFamily x:Key="NerdFontFamily">avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Mono</FontFamily>
+            <FontFamily x:Key="NerdFontFamily">avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Propo</FontFamily>
             <!-- Composite family for any text that may contain Nerd Font PUA glyphs
                  (message bodies, reaction chips, emoji picker tiles): UI/emoji font first,
                  Nerd Font as the PUA fallback so glyphs never render as tofu (F4). -->
-            <FontFamily x:Key="ChatGlyphFallbackFamily">$Default, avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Mono</FontFamily>
+            <FontFamily x:Key="ChatGlyphFallbackFamily">$Default, avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Propo</FontFamily>
         </ResourceDictionary>
     </Application.Resources>
 

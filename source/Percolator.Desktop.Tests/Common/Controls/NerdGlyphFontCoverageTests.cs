@@ -33,7 +33,7 @@ public sealed class NerdGlyphFontCoverageTests
             .ToList();
 
         missing.Should().BeEmpty(
-            "every NerdGlyph codepoint must exist in FiraCodeNerdFontMono-Regular.ttf — " +
+            "every NerdGlyph codepoint must exist in FiraCodeNerdFontPropo-Regular.ttf — " +
             "use scripts/find-nerd-glyph.ps1 to look up verified codepoints");
     }
 
@@ -48,7 +48,7 @@ public sealed class NerdGlyphFontCoverageTests
             .ToList();
 
         missing.Should().BeEmpty(
-            "every curated Nerd-glyph codepoint must exist in FiraCodeNerdFontMono-Regular.ttf");
+            "every curated Nerd-glyph codepoint must exist in FiraCodeNerdFontPropo-Regular.ttf");
     }
 
     [Test]
@@ -65,7 +65,7 @@ public sealed class NerdGlyphFontCoverageTests
         while (dir is not null)
         {
             var candidate = Path.Combine(
-                dir.FullName, "Percolator.Desktop", "Assets", "Fonts", "FiraCodeNerdFontMono-Regular.ttf");
+                dir.FullName, "Percolator.Desktop", "Assets", "Fonts", "FiraCodeNerdFontPropo-Regular.ttf");
             if (File.Exists(candidate))
             {
                 return candidate;
@@ -74,7 +74,7 @@ public sealed class NerdGlyphFontCoverageTests
         }
 
         throw new FileNotFoundException(
-            "Could not locate Percolator.Desktop/Assets/Fonts/FiraCodeNerdFontMono-Regular.ttf " +
+            "Could not locate Percolator.Desktop/Assets/Fonts/FiraCodeNerdFontPropo-Regular.ttf " +
             $"by walking up from {AppContext.BaseDirectory}");
     }
 

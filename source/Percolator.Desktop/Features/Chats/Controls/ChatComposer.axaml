@@ -116,7 +116,7 @@
                                 IsVisible="{Binding IsContextBannerDismissible}"
                                 Command="{Binding DismissContextBannerCommand}"
                                 ToolTip.Tip="Cancel">
-                            <common:NerdIcon GlyphType="Close" FontSize="12" />
+                            <common:NerdIcon GlyphType="Close" />
                         </Button>
                     </Grid>
                 </Border>
@@ -176,7 +176,7 @@
                                             ToolTip.Tip="Remove attachment"
                                             Command="{Binding $parent[UserControl].((vm:ChatComposerViewModel)DataContext).RemoveAttachmentCommand}"
                                             CommandParameter="{Binding}">
-                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                        <common:NerdIcon GlyphType="Close" />
                                     </Button>
                                 </StackPanel>
                             </Border>
@@ -193,7 +193,7 @@
                             VerticalAlignment="Bottom"
                             IsEnabled="{Binding IsInputEnabled}"
                             ToolTip.Tip="Attach">
-                        <common:NerdIcon GlyphType="Plus" FontSize="16" />
+                        <common:NerdIcon GlyphType="Plus" />
                         <Button.Flyout>
                             <MenuFlyout Placement="TopEdgeAlignedLeft">
                                 <MenuItem Header="Attach Image / File (Encrypted via Relay)"
@@ -224,7 +224,7 @@
                             VerticalAlignment="Bottom"
                             Command="{Binding RequestEmojiPickerCommand}"
                             ToolTip.Tip="Insert emoji">
-                        <common:NerdIcon GlyphType="EmoticonOutline" FontSize="14" />
+                        <common:NerdIcon GlyphType="EmoticonOutline" />
                     </Button>
 
                     <Button Grid.Column="3"
