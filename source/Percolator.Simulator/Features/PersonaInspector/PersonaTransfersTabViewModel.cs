@@ -131,6 +131,10 @@ public sealed partial class PersonaTransfersTabViewModel : ViewModelBase
     [ObservableProperty]
     private string _autoAcceptFolderText = "No folder chosen";
 
+    /// <summary>False until a destination folder is chosen — disables the auto-accept checkbox.</summary>
+    [ObservableProperty]
+    private bool _hasAutoAcceptFolder;
+
     private RootDirectoryPath? _lastAutoAcceptFolder;
 
     public bool IsAutoAcceptEnabled
@@ -147,12 +151,13 @@ public sealed partial class PersonaTransfersTabViewModel : ViewModelBase
 
     public PersonaTransfersTabViewModel(
         IPersonaNodeFacade facade,
-        ISimulatorFilePickerService filePicker)
+        ISimulatorFilePickerService filePicker,
+        TimeProvider? timeProvider = null)
     {
         _facade = facade ?? throw new ArgumentNullException(nameof(facade));
         _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
 
-        Observable.Interval(TimeSpan.FromSeconds(1))
+        Observable.Interval(TimeSpan.FromSeconds(1), timeProvider ?? TimeProvider.System)
             .ObserveOnCurrentSynchronizationContext()
             .Where(_ => IsPollingActive)
             .SubscribeAwait(async (_, ct) => await RefreshTransfersAsync(ct), AwaitOperation.Drop)
@@ -219,11 +224,21 @@ public sealed partial class PersonaTransfersTabViewModel : ViewModelBase
                 continue;
             }
 
-            var result = await _facade.AcceptFileTransferAsync(row.SessionId, config.Folder, ct);
-            if (result.IsFailure)
+            try
             {
+                var result = await _facade.AcceptFileTransferAsync(row.SessionId, config.Folder, ct);
+                if (result.IsFailure)
+                {
+                    _autoAcceptedIds.Remove(row.SessionId);
+                    ErrorMessage = $"Auto-accept failed: {result.Error.Description}";
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Per-item fault tolerance — one row's throw must not abort the
+                // remaining rows or escape into the polling subscription.
                 _autoAcceptedIds.Remove(row.SessionId);
-                ErrorMessage = $"Auto-accept failed: {result.Error.Description}";
+                ErrorMessage = $"Auto-accept error: {ex.Message}";
             }
         }
     }
@@ -239,6 +254,7 @@ public sealed partial class PersonaTransfersTabViewModel : ViewModelBase
 
         var folder = RootDirectoryPath.Parse(path);
         _lastAutoAcceptFolder = folder;
+        HasAutoAcceptFolder = true;
         AutoAccept = new AutoAcceptConfig(folder);
         AutoAcceptFolderText = folder.Value;
         OnPropertyChanged(nameof(IsAutoAcceptEnabled));

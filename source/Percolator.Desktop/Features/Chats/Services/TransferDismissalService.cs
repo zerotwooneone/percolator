@@ -14,6 +14,9 @@ using Percolator.Desktop.Common.Storage;
 /// Session-scoped <see cref="ITransferDismissalService"/> — instance-only state (zero statics)
 /// so dismissed ids can't bleed across persona switches or linger after vault lock. Lazy-loads
 /// the persisted GUID set once per session from <c>"chat.dismissedTransferSessions"</c>.
+/// All state access is serialized through <see cref="_gate"/>: callers invoke this service
+/// with <c>ConfigureAwait(false)</c> and fire-and-forget, so continuations can resume on
+/// thread-pool threads concurrent with UI-thread access.
 /// </summary>
 public sealed class TransferDismissalService : ITransferDismissalService
 {
@@ -21,6 +24,7 @@ public sealed class TransferDismissalService : ITransferDismissalService
 
     private readonly IDesktopSettingsRepository _settings;
     private readonly HashSet<TransferSessionId> _dismissed = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _loaded;
 
     public TransferDismissalService(IDesktopSettingsRepository settings)
@@ -30,44 +34,77 @@ public sealed class TransferDismissalService : ITransferDismissalService
 
     public async Task<IReadOnlySet<TransferSessionId>> GetDismissedAsync(CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        return _dismissed.ToHashSet();
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            return _dismissed.ToHashSet();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task DismissAsync(TransferSessionId id, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        if (_dismissed.Add(id))
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await PersistAsync(ct).ConfigureAwait(false);
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            if (_dismissed.Add(id))
+            {
+                await PersistAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
     public async Task DismissManyAsync(IEnumerable<TransferSessionId> ids, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        var changed = false;
-        foreach (var id in ids)
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            changed |= _dismissed.Add(id);
-        }
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            var changed = false;
+            foreach (var id in ids)
+            {
+                changed |= _dismissed.Add(id);
+            }
 
-        if (changed)
+            if (changed)
+            {
+                await PersistAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally
         {
-            await PersistAsync(ct).ConfigureAwait(false);
+            _gate.Release();
         }
     }
 
     public async Task PruneAsync(IEnumerable<TransferSessionId> liveIds, CancellationToken ct = default)
     {
-        await EnsureLoadedAsync(ct).ConfigureAwait(false);
         var live = liveIds.ToHashSet();
-        if (_dismissed.RemoveWhere(id => !live.Contains(id)) > 0)
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await PersistAsync(ct).ConfigureAwait(false);
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+            if (_dismissed.RemoveWhere(id => !live.Contains(id)) > 0)
+            {
+                await PersistAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
+    /// <summary>Only called while holding <see cref="_gate"/>.</summary>
     private async Task EnsureLoadedAsync(CancellationToken ct)
     {
         if (_loaded)
@@ -92,6 +129,7 @@ public sealed class TransferDismissalService : ITransferDismissalService
         }
     }
 
+    /// <summary>Only called while holding <see cref="_gate"/>.</summary>
     private Task PersistAsync(CancellationToken ct) =>
         _settings.SetAppSettingAsync(DismissedKey, string.Join(',', _dismissed.Select(id => id.Value)), ct);
 }

@@ -36,6 +36,7 @@
                 Padding="12,8">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <CheckBox IsChecked="{Binding IsAutoAcceptEnabled, Mode=TwoWay}"
+                          IsEnabled="{Binding HasAutoAcceptFolder}"
                           VerticalAlignment="Center"
                           ToolTip.Tip="Automatically accept incoming transfer offers into the chosen folder. Choose a destination folder first." />
                 <TextBlock Text="Auto-accept incoming to:"

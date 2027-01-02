@@ -8,16 +8,29 @@ using Percolator.Desktop.Common.Services;
 public sealed class LauncherServiceTests
 {
     [Test]
-    public void BuildRevealStartInfo_PathRidesInTheSelectArgument()
+    public void BuildRevealStartInfo_OnlyThePathIsQuoted()
     {
-        // The path must share the /select, argument — a separate arg and
-        // comma-containing paths both misparse explorer's command line.
+        // explorer.exe misparses a quoted "/select,..." switch — the switch must
+        // stay bare and only the path is quoted (handles spaces and commas).
         const string path = @"C:\Users\me\Downloads\export,final";
 
         var psi = LauncherService.BuildRevealStartInfo(path);
 
         psi.FileName.Should().Be("explorer.exe");
         psi.UseShellExecute.Should().BeFalse();
-        psi.ArgumentList.Should().ContainSingle().Which.Should().Be($"/select,{path}");
+        psi.Arguments.Should().Be($"/select,\"{path}\"");
+    }
+
+    [Test]
+    public void BuildRevealStartInfo_PathWithSpaces_QuotesOnlyThePath()
+    {
+        // Regression: ArgumentList would emit "/select,C:\My Dir\file" — explorer
+        // ignores a quoted switch and opens Documents instead of selecting.
+        const string path = @"C:\Users\My User\bundle file";
+
+        var psi = LauncherService.BuildRevealStartInfo(path);
+
+        psi.Arguments.Should().Be("/select,\"C:\\Users\\My User\\bundle file\"");
+        psi.Arguments.Should().StartWith("/select,\"");
     }
 }

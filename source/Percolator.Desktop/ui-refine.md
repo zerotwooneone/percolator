@@ -156,19 +156,7 @@ green on both TFMs at review time (Desktop 662+663, Simulator 29+32).
 
 ### Closer Look
 
-- [test-gap] `Percolator.Simulator.Tests/` — the Lens-4 matrix above mandates
-  VM-level coverage for the T7/T8 work (Transfers SessionId-diff refresh,
-  auto-accept idempotency/retry/folder-gate, `IsPollingActive` poll
-  suppression, `Introductions` population, Allow/Decline round-trip,
-  `IntroductionConsentDecision` passthrough). Only
-  `ScenarioStepDefinitionTests` + the `09-introductions.json` end-to-end replay
-  were added — `PersonaTransfersTabViewModel` and the new introduction commands
-  on `PersonaInboundRequestsTabViewModel` have zero unit assertions, and
-  Desktop.Tests cannot cover them (different assembly). /
-  Check: was the VM-level matrix intentionally descoped, or should the
-  `Percolator.Simulator.Tests` rows be implemented? /
-  Trigger: no failure trigger — pure coverage gap; regressions in the
-  auto-accept/poll logic would currently ship silently.
+All findings resolved — see "Remediation pass" below.
 
 ### Fixed inline during review
 
@@ -215,6 +203,35 @@ green on both TFMs at review time (Desktop 662+663, Simulator 29+32).
 
 - `PersonaTransfersTabViewModel` auto-accept runs after the `finally` that
   clears `IsBusy` — accept latency isn't reflected in the busy flag. Harmless.
-- `TransferDismissalService.EnsureLoadedAsync` isn't concurrency-safe on the
-  very first call (two callers could both hit the settings store); benign —
-  idempotent `Add`s and UI-thread confinement.
+
+### Remediation pass (follow-up review)
+
+A second review round identified three real bugs the first pass had classified
+as non-issues. All fixed, with the previously-missing VM coverage added:
+
+- **Concurrency — `TransferDismissalService` `_dismissed` HashSet race.**
+  The earlier "UI-thread confined" verdict was wrong: every method uses
+  `ConfigureAwait(false)` and `PruneAsync` is fired-and-forgotten, so first-load
+  `EnsureLoadedAsync` population and post-await `RemoveWhere`/persist
+  continuations can run on pool threads concurrent with UI-thread access.
+  Fixed: all methods now serialize through a `SemaphoreSlim _gate`, which also
+  closes the first-call `EnsureLoadedAsync` race.
+- **Launcher — `BuildRevealStartInfo` quoting.** `ArgumentList` quotes the
+  entire `/select,<path>` arg when the path contains a space; explorer.exe does
+  not recognize a quoted switch and silently falls back. Now emits the
+  canonical `Arguments = /select,"<path>"` form (safe — path validation already
+  rejects quotes, control chars, and UNC prefixes). Regression test added.
+- **Sim — `TryAutoAcceptPendingAsync` unguarded accept.** A throw from
+  `AcceptFileTransferAsync` skipped the `_autoAcceptedIds.Remove`, aborted the
+  remaining rows (violating Lens-4 fault tolerance), and escaped into the R3
+  `SubscribeAwait` — permanently killing the 1s poll. Now wrapped per-row with
+  `catch (Exception) when (not OperationCanceledException)`.
+- **Test-gap closed.** `Percolator.Simulator.Tests/PersonaInspector/` now has
+  `PersonaTransfersTabViewModelTests` (SessionId diffing, accept-once idem-
+  potency, failure retry, throw fault-tolerance, folder gate, FakeTimeProvider
+  poll suppression — the poll loop is testable via a new `TimeProvider?` ctor
+  seam) and `PersonaInboundRequestsTabViewModelTests` (introductions
+  population, Allow/Decline decision passthrough, failure error surface).
+- **UX — silent auto-accept checkbox.** Clicking it before a folder pick
+  silently snapped back unchecked; the checkbox is now disabled until
+  `HasAutoAcceptFolder`.

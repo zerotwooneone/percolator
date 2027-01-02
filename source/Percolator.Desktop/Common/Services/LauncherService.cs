@@ -80,15 +80,17 @@ public sealed class LauncherService : ILauncherService
     }
 
     /// <summary>
-    /// Builds the Windows <c>explorer.exe /select,&lt;path&gt;</c> start info. The path rides in
-    /// the same argument as the switch — a separate <c>/select,</c> argument and comma-containing
-    /// paths both misparse. Test seam for the arg-shape assertion.
+    /// Builds the Windows <c>explorer.exe /select,"&lt;path&gt;"</c> start info. Written as a
+    /// raw <see cref="ProcessStartInfo.Arguments"/> string, not <c>ArgumentList</c>: quoting the
+    /// whole arg produces <c>"/select,C:\..."</c>, which explorer's parser doesn't recognize and
+    /// silently ignores — the switch must stay unquoted with only the path in quotes. Safe
+    /// because <see cref="IsLaunchableRevealPath"/> already rejects quotes, control chars, and
+    /// UNC prefixes, and existence is checked before launch. Test seam for the arg-shape
+    /// assertion.
     /// </summary>
     internal static ProcessStartInfo BuildRevealStartInfo(string path)
     {
-        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-        psi.ArgumentList.Add($"/select,{path}");
-        return psi;
+        return new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = false };
     }
 
     /// <summary>
