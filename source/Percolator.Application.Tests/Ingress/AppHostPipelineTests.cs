@@ -39,6 +39,9 @@ public sealed class AppHostPipelineTests
     private FakeEventPublisher _eventPublisher = null!;
     private FakeGroupStateSynchronizer _groupStateSynchronizer = null!;
     private InboundIngressPipeline _pipeline = null!;
+    private FakeDecryptionErrorReceiptSender _receiptSender = null!;
+    private FakeRelayAnonymousPreKeyClient _preKeyClient = null!;
+    private FakeHandshakeService _handshakeInitiator = null!;
 
     private static readonly PublicIdentityId TestRelayIdentityId = PublicIdentityId.New();
     private PublicIdentityId _aliceId;
@@ -78,6 +81,9 @@ public sealed class AppHostPipelineTests
 
         var pinStore = new InMemoryPeerIdentityKeyPinStore();
         _groupStateSynchronizer = new FakeGroupStateSynchronizer();
+        _receiptSender = new FakeDecryptionErrorReceiptSender();
+        _preKeyClient = new FakeRelayAnonymousPreKeyClient();
+        _handshakeInitiator = new FakeHandshakeService();
         var reconcileGate = new Percolator.Application.Groups.GroupReconcileGate(_timeProvider);
 
         _groupKeyDistributionService = new GroupKeyDistributionService(
@@ -127,7 +133,11 @@ public sealed class AppHostPipelineTests
             pendingMembershipConfirmer,
             pinStore,
             _channelLockService,
-            new FakeSessionWirePacker());
+            new FakeSessionWirePacker(),
+            _payloadSender,
+            new FakeInitialHandshakePayloadProvider(),
+            new ShareBackRateLimiter(_timeProvider),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<HandshakeResponder>.Instance);
 
         _pipeline = new InboundIngressPipeline(
             _filterService,
@@ -142,11 +152,11 @@ public sealed class AppHostPipelineTests
             _contactRepo,
             _timeProvider,
             _eventPublisher,
-            new FakeDecryptionErrorReceiptSender(),
+            _receiptSender,
             new DecryptionErrorReceiptRateLimiter(_timeProvider),
-            new FakeRelayAnonymousPreKeyClient(),
+            _preKeyClient,
             new InMemoryPeerMailboxRoutingRepository(),
-            new FakeHandshakeService(),
+            _handshakeInitiator,
             new PrimaryLocalDeviceContext(),
             deviceRegStore,
             endorsementCoordinator,
@@ -392,6 +402,256 @@ public sealed class AppHostPipelineTests
         // Assert
         result.IsSuccess.Should().BeFalse();
         result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_UndecryptableFromUnknownSender_SuppressesDecryptionErrorReceipt()
+    {
+        // Arrange: no contact, no shared group — a forgotten/unknown peer gets silence
+        // (forgotten-peer pin: nothing on A auto-heals a purged relationship).
+        var (aliceSessionForSending, _) = CreateSessionPair();
+        var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "probe"u8.ToArray());
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+        _receiptSender.SendCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_UndecryptableFromPendingApprovalContact_SuppressesDecryptionErrorReceipt()
+    {
+        // Arrange: consent-staged contact may not probe liveness via error receipts.
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: IdentityKey.FromBytes(new byte[32]),
+            state: Percolator.Domain.Identities.Model.ContactState.PendingApproval);
+        await _contactRepo.SaveAsync(contact);
+
+        var (aliceSessionForSending, _) = CreateSessionPair();
+        var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "probe"u8.ToArray());
+
+        // Act: no stored session -> SESSION_NOT_FOUND -> receipt decision point.
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+        _receiptSender.SendCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_UndecryptableFromRejectedContact_SuppressesDecryptionErrorReceipt()
+    {
+        // Arrange: a rejected 1:1 decision carries no receipt authorization either.
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: IdentityKey.FromBytes(new byte[32]),
+            state: Percolator.Domain.Identities.Model.ContactState.Rejected);
+        await _contactRepo.SaveAsync(contact);
+
+        var (aliceSessionForSending, _) = CreateSessionPair();
+        var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "probe"u8.ToArray());
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+        _receiptSender.SendCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_UndecryptableFromPendingOutboundContact_EmitsDecryptionErrorReceipt()
+    {
+        // Arrange: outbound-pending contact retains receipt authorization; a persisted
+        // channel supplies the relay endpoint the receipt route requires.
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: IdentityKey.FromBytes(new byte[32]),
+            state: Percolator.Domain.Identities.Model.ContactState.PendingOutbound);
+        await _contactRepo.SaveAsync(contact);
+
+        var channel = Percolator.Domain.Channels.Model.DirectChannel.Create(
+            _channelId,
+            _bobId,
+            _aliceId,
+            _timeProvider,
+            relayEndpoint: RelayEndpoint.Parse("percolator://relay.example.com"),
+            relayIdentityId: TestRelayIdentityId).Value!;
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var (aliceSessionForSending, _) = CreateSessionPair();
+        var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "probe"u8.ToArray());
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+        _receiptSender.SendCount.Should().Be(1);
+        _receiptSender.LastRecipientId.Should().Be(_aliceId);
+        _receiptSender.LastChannelId.Should().Be(_channelId);
+        _receiptSender.LastReceipt!.ContentHint.Should().Be(DecryptionErrorContentHint.Resendable);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_ResendableReceiptFromActiveContact_ArchivesSessionAndReInitiates()
+    {
+        // Arrange: authorized Resendable receipt — the peer could not decrypt one of
+        // our messages, so the broken session is archived and a fresh handshake is
+        // initiated against the peer's relay-published pre-key bundle.
+        var aliceIdentityKey = IdentityKey.FromBytes(new byte[32]);
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: aliceIdentityKey,
+            state: Percolator.Domain.Identities.Model.ContactState.Active);
+        await _contactRepo.SaveAsync(contact);
+
+        // Record keyed under the pipeline's local device (PrimaryLocalDeviceContext).
+        var (_, bobSession) = CreateSessionPair();
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
+
+        _preKeyClient.BundleToReturn = new PreKeyBundle(
+            _aliceDeviceId,
+            RegistrationId.GenerateRandom(),
+            aliceIdentityKey,
+            _cryptoEngine.GenerateEphemeralKeyPair().PublicKey,
+            DeviceLinkProof.FromBytes(new byte[64]),
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqTestKeys.DummyPublicKey(),
+            PqTestKeys.DummySignature());
+
+        var envelope = new InboundDecryptionErrorReceiptEnvelope(
+            _channelId,
+            _bobId,
+            _aliceId,
+            _aliceDeviceId,
+            new DecryptionErrorReceipt(_bobId, DeviceId.Primary, 1234UL, DecryptionErrorContentHint.Resendable),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = aliceIdentityKey,
+            RelayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com"),
+            RelayIdentityId = TestRelayIdentityId
+        };
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        var record = await _sessionRepo.GetRecordAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        record!.ActiveSession.Should().BeNull("the broken session is archived pending the peer's fresh handshake");
+        record.ArchivedSessions.Should().HaveCount(1);
+        _preKeyClient.FetchCount.Should().Be(1);
+        _preKeyClient.RequestedDevices.Should().ContainSingle().Which.Should().Be(_aliceDeviceId);
+        _handshakeInitiator.InitiateCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_ReceiptFromBlockedContact_IsIgnored()
+    {
+        // Arrange: blocked contacts cannot trigger healing re-initiations.
+        var aliceIdentityKey = IdentityKey.FromBytes(new byte[32]);
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: aliceIdentityKey);
+        contact.Block();
+        await _contactRepo.SaveAsync(contact);
+
+        var (_, bobSession) = CreateSessionPair();
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
+
+        var envelope = new InboundDecryptionErrorReceiptEnvelope(
+            _channelId,
+            _bobId,
+            _aliceId,
+            _aliceDeviceId,
+            new DecryptionErrorReceipt(_bobId, DeviceId.Primary, 1234UL, DecryptionErrorContentHint.Resendable),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = aliceIdentityKey,
+            RelayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com"),
+            RelayIdentityId = TestRelayIdentityId
+        };
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert: silent no-op — session untouched, no bundle fetch, no re-initiation.
+        result.IsSuccess.Should().BeTrue();
+        var record = await _sessionRepo.GetRecordAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        record!.ActiveSession.Should().NotBeNull();
+        _preKeyClient.FetchCount.Should().Be(0);
+        _handshakeInitiator.InitiateCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_ImplicitReceiptOnNonGroupChannel_IsIgnored()
+    {
+        // Arrange: Implicit hints redistribute a group sender key — a channel id that
+        // resolves to no group must no-op, never re-initiate a pairwise session.
+        var aliceIdentityKey = IdentityKey.FromBytes(new byte[32]);
+        var contact = new Percolator.Domain.Identities.Model.PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            Percolator.Domain.Identities.Model.PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            primaryPublicKey: aliceIdentityKey,
+            state: Percolator.Domain.Identities.Model.ContactState.Active);
+        await _contactRepo.SaveAsync(contact);
+
+        var envelope = new InboundDecryptionErrorReceiptEnvelope(
+            _channelId,
+            _bobId,
+            _aliceId,
+            _aliceDeviceId,
+            new DecryptionErrorReceipt(_bobId, DeviceId.Primary, 1234UL, DecryptionErrorContentHint.Implicit),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = aliceIdentityKey,
+            RelayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com"),
+            RelayIdentityId = TestRelayIdentityId
+        };
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        _preKeyClient.FetchCount.Should().Be(0);
+        _handshakeInitiator.InitiateCount.Should().Be(0);
     }
 
     [Test]

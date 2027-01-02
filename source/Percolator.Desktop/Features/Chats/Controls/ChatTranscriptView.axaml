@@ -80,7 +80,6 @@
                                    HorizontalAlignment="Center"
                                    IsVisible="{Binding IsLoading}" />
                         <Button Content="Load older messages"
-                                Classes="subtle"
                                 HorizontalAlignment="Center"
                                 IsVisible="{Binding !IsLoading}"
                                 Command="{Binding $parent[controls:ChatTranscriptView].LoadOlderCommand}" />

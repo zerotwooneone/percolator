@@ -37,6 +37,7 @@ public sealed class SqlitePeerDeletionWorkflowTests
             _testDb.ContextFactory,
             _events,
             new FixedTimeProvider(),
+            new Percolator.Application.Services.KeyedSemaphoreLockService(),
             NullLogger<SqlitePeerDeletionWorkflow>.Instance);
     }
 

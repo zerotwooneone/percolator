@@ -20,4 +20,23 @@ public interface IFilePickerService
     /// Displays a folder picker dialog and returns the absolute path of the selected folder.
     /// </summary>
     Task<string?> PickFolderAsync(string title, CancellationToken ct = default);
+
+    /// <summary>
+    /// Displays a Save-As file dialog pre-populated with a suggested file name and returns
+    /// the absolute chosen file path, or null when the user cancels.
+    /// </summary>
+    /// <param name="title">Dialog title.</param>
+    /// <param name="suggestedFileName">Pre-populated file name (no path).</param>
+    /// <param name="defaultExtension">
+    /// Extension applied when the user omits one, with or without a leading dot;
+    /// null falls back to the platform default.
+    /// </param>
+    /// <param name="fileTypeLabel">Human-readable label for the matching file-type choice.</param>
+    /// <param name="ct">Cancellation.</param>
+    Task<string?> SaveFileAsync(
+        string title,
+        string suggestedFileName,
+        string? defaultExtension = null,
+        string? fileTypeLabel = null,
+        CancellationToken ct = default);
 }

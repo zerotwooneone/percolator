@@ -37,4 +37,7 @@ public static class DomainErrorCodes
 
     /// <summary>Raised by the relay group ledger (and ledger persistence CAS) when a commit targets a stale epoch; retriable — client re-reads head and retries.</summary>
     public const string EpochConflict = "EPOCH_CONFLICT";
+
+    /// <summary>Raised when the recipient contact/channel was deleted or blocked mid-flight; terminal — the outbox row is already gone and must not be re-persisted.</summary>
+    public const string ContactTeardown = "CONTACT_TEARDOWN";
 }

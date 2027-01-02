@@ -75,4 +75,6 @@ public sealed class InMemoryOutboxRepository : IOutboxRepository
         _jobs[job.Id] = job;
         return Task.CompletedTask;
     }
+
+    public void Remove(Guid id) => _jobs.Remove(id);
 }

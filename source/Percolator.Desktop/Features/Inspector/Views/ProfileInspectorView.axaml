@@ -169,10 +169,8 @@
                             <StackPanel VerticalAlignment="Center" Spacing="6"
                                         IsVisible="{Binding Group.IsLocalPersonaAdmin}">
                                 <Button Content="Change avatar"
-                                        Classes="subtle"
                                         Command="{Binding PickGroupAvatarCommand}" />
                                 <Button Content="Remove avatar"
-                                        Classes="subtle"
                                         Command="{Binding ClearGroupAvatarCommand}"
                                         IsVisible="{Binding Group.HasAvatar}" />
                             </StackPanel>

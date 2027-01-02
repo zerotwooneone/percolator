@@ -19,6 +19,7 @@ using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
@@ -26,14 +27,17 @@ using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
+using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Desktop.Features.Inspector.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.PluginSdk;
 using R3;
 
 [TestFixture]
@@ -61,6 +65,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
     private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
     private Mock<IClipboardService> _clipboardServiceMock = null!;
+    private Mock<Percolator.PluginSdk.IBlobStorageService> _blobStorageMock = null!;
     private Mock<IDesktopSettingsRepository> _settingsRepositoryMock = null!;
     private Mock<IInspectorActionService> _inspectorActionsMock = null!;
     private Mock<IRelayedAttachmentUploadService> _relayedUploadMock = null!;
@@ -121,6 +126,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _relayStateServiceMock.Setup(r => r.Relays)
             .Returns(new ObservableList<Percolator.Desktop.Features.Transports.Models.RelayChannelModel>().CreateView(r => r));
         _clipboardServiceMock = new Mock<IClipboardService>();
+        _blobStorageMock = new Mock<Percolator.PluginSdk.IBlobStorageService>();
         _settingsRepositoryMock = new Mock<IDesktopSettingsRepository>();
         _settingsRepositoryMock
             .Setup(r => r.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -180,7 +186,11 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         }
     }
 
-    private ChatViewModel CreateViewModel()
+    private ChatViewModel CreateViewModel(
+        IDialogService? dialogs = null,
+        IFilePickerService? picker = null,
+        IBlobStorageService? blobs = null,
+        IToastService? toasts = null)
     {
         return new ChatViewModel(
             _channelId,
@@ -194,19 +204,19 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             NullLogger<ChatReloadCoordinator>.Instance,
             _actionHandlerMock.Object,
             _ftQueryServiceMock.Object,
-            _dialogServiceMock.Object,
-            _filePickerMock.Object,
+            dialogs ?? _dialogServiceMock.Object,
+            picker ?? _filePickerMock.Object,
             _introQueryMock.Object,
             _peerProfileActionsMock.Object,
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
-            _toastServiceMock.Object,
+            toasts ?? _toastServiceMock.Object,
             _relayStateServiceMock.Object,
             new ChatComposerViewModelFactory(_serviceProvider),
             () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
             Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
-            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            blobs ?? _blobStorageMock.Object,
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
@@ -419,5 +429,282 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             It.IsAny<CancellationToken>()), Times.Once);
 
         vm.HasPendingIntroduction.Should().BeFalse();
+    }
+
+    // ---- Attachment Save-As (Ticket 3) ----
+
+    private const string AttachmentBlobHex =
+        "a3f9c4d2e1b08675a3f9c4d2e1b08675a3f9c4d2e1b08675a3f9c4d2e1b08675";
+
+    private static BlobReference RemoteRef(string? relayEndpointUri) => new()
+    {
+        Id = new BlobId(AttachmentBlobHex),
+        CiphertextSha256 = new byte[32],
+        EncryptionKey = new byte[32],
+        BaseNonce = new byte[8],
+        PlaintextSizeBytes = 12_345,
+        CiphertextSizeBytes = 12_345 + 16,
+        MimeType = "image/png",
+        ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+        StorageMode = BlobStorageMode.RelayHosted,
+        RelayEndpointUri = relayEndpointUri,
+    };
+
+    private ChatMessageReadModel BuildAttachmentMessage(MediaAttachmentDto attachment) =>
+        new(
+            PayloadId.New(),
+            _channelId,
+            _remotePeerId,
+            (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            "photo",
+            Array.Empty<MentionDto>(),
+            ReplyContext: null,
+            LinkPreview: null,
+            new[] { attachment },
+            EditedAtUnixMs: null,
+            IsTombstone: false,
+            Array.Empty<ReactionGroupReadModel>());
+
+    private void SetupMessages(params ChatMessageReadModel[] messages) =>
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(
+                _channelId,
+                It.IsAny<MessagePageCursor?>(),
+                It.IsAny<int>(),
+                It.IsAny<ulong>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ChatMessageReadModel>(messages));
+
+    private static MediaAttachmentDto RemoteAttachment(BlobReference reference) =>
+        new(reference.Id, FileName: null, "image/png", 12_345,
+            Width: null, Height: null, Waveform: null, InlineBytes: null,
+            OutOfBandReference: reference);
+
+    [Test]
+    public async Task DownloadAttachment_SaveDialogCancelled_DoesNotDownloadNorToast()
+    {
+        var blobs = new FakeBlobStorageService();
+        var picker = new FakeFilePickerService { SavePath = null };
+        var toasts = new FakeToastService();
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef(relayEndpointUri: null))));
+
+        using var vm = CreateViewModel(picker: picker, blobs: blobs, toasts: toasts);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        blobs.DownloadRequests.Should().BeEmpty();
+        toasts.Shown.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task DownloadAttachment_RemoteBlob_SavesToChosenPathAndFlipsToSave()
+    {
+        var payload = new byte[] { 1, 2, 3, 4 };
+        var savedPath = Path.Combine(_tempDir, "out.png");
+        var blobs = new FakeBlobStorageService { DownloadPayload = payload };
+        var picker = new FakeFilePickerService { SavePath = savedPath };
+        var toasts = new FakeToastService();
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef(relayEndpointUri: null))));
+
+        using var vm = CreateViewModel(picker: picker, blobs: blobs, toasts: toasts);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+        msgVm.Model.Attachments[0].ActionText.Should().Be("Download");
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        picker.LastSave.Should().NotBeNull();
+        picker.LastSave!.Value.SuggestedFileName.Should().EndWith(".png");
+        picker.LastSave!.Value.Extension.Should().Be(".png");
+        picker.LastSave!.Value.Label.Should().Be("Image (PNG)");
+        (await File.ReadAllBytesAsync(savedPath)).Should().Equal(payload);
+        toasts.Shown.Should().Contain(t => t.Message == "Saved out.png" && t.Kind == ToastKind.Success);
+        msgVm.Model.Attachments[0].IsCachedLocally.Should().BeTrue();
+        msgVm.Model.Attachments[0].ActionText.Should().Be("Save");
+    }
+
+    [Test]
+    public async Task DownloadAttachment_UnmappedMime_PreservesFileExtension()
+    {
+        var savedPath = Path.Combine(_tempDir, "report.csv");
+        var blobs = new FakeBlobStorageService();
+        var picker = new FakeFilePickerService { SavePath = savedPath };
+        var csvRef = RemoteRef(relayEndpointUri: null);
+        var attachment = new MediaAttachmentDto(csvRef.Id, "q4-report.csv", "text/csv", 1_234,
+            Width: null, Height: null, Waveform: null, InlineBytes: null,
+            OutOfBandReference: csvRef);
+        SetupMessages(BuildAttachmentMessage(attachment));
+
+        using var vm = CreateViewModel(picker: picker, blobs: blobs);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        picker.LastSave.Should().NotBeNull();
+        picker.LastSave!.Value.SuggestedFileName.Should().Be("q4-report.csv");
+        picker.LastSave!.Value.Extension.Should().Be(".csv");
+        picker.LastSave!.Value.Label.Should().Be("File");
+    }
+
+    [Test]
+    public async Task DownloadAttachment_CachedRemoteBlob_SkipsIpConsentPrompt()
+    {
+        var savedPath = Path.Combine(_tempDir, "cached.png");
+        var blobs = new FakeBlobStorageService();
+        blobs.Cached.Add(new BlobId(AttachmentBlobHex));
+        var dialogs = new FakeDialogService();
+        var picker = new FakeFilePickerService { SavePath = savedPath };
+        var toasts = new FakeToastService();
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef("https://unlinked.example/blob"))));
+
+        using var vm = CreateViewModel(dialogs: dialogs, picker: picker, blobs: blobs, toasts: toasts);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+        msgVm.Model.Attachments[0].ActionText.Should().Be("Save");
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        dialogs.ShownRequests.Should().BeEmpty();
+        blobs.DownloadRequests.Should().HaveCount(1);
+        toasts.Shown.Should().Contain(t => t.Message == "Saved cached.png" && t.Kind == ToastKind.Success);
+    }
+
+    [Test]
+    public async Task DownloadAttachment_UnlinkedRelayUncached_ShowsConsentBeforeSave()
+    {
+        var savedPath = Path.Combine(_tempDir, "consented.png");
+        var dialogs = new FakeDialogService { NextResult = DialogResult.Primary };
+        var blobs = new FakeBlobStorageService();
+        var picker = new FakeFilePickerService { SavePath = savedPath };
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef("https://unlinked.example/blob"))));
+
+        using var vm = CreateViewModel(dialogs: dialogs, picker: picker, blobs: blobs);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        dialogs.ShownRequests.Should().ContainSingle(r => r.Title == "External Relay Attachment");
+        blobs.DownloadRequests.Should().HaveCount(1);
+        File.Exists(savedPath).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task DownloadAttachment_EvictedBeforeClick_PromptsForConsent()
+    {
+        var blobId = new BlobId(AttachmentBlobHex);
+        var blobs = new FakeBlobStorageService();
+        blobs.Cached.Add(blobId);
+        var dialogs = new FakeDialogService { NextResult = DialogResult.None };
+        var picker = new FakeFilePickerService { SavePath = Path.Combine(_tempDir, "x.png") };
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef("https://unlinked.example/blob"))));
+
+        using var vm = CreateViewModel(dialogs: dialogs, picker: picker, blobs: blobs);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+        msgVm.Model.Attachments[0].IsCachedLocally.Should().BeTrue();
+
+        blobs.Cached.Remove(blobId);
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        dialogs.ShownRequests.Should().ContainSingle(r => r.Title == "External Relay Attachment");
+        blobs.DownloadRequests.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task DownloadAttachment_EvictedDuringSaveDialog_PromptsAgainBeforeFetch()
+    {
+        var blobId = new BlobId(AttachmentBlobHex);
+        var blobs = new FakeBlobStorageService();
+        blobs.Cached.Add(blobId);
+        var dialogs = new FakeDialogService { NextResult = DialogResult.None };
+        var picker = new FakeFilePickerService
+        {
+            SavePath = Path.Combine(_tempDir, "x.png"),
+            OnSave = () => blobs.Cached.Remove(blobId),
+        };
+        SetupMessages(BuildAttachmentMessage(RemoteAttachment(RemoteRef("https://unlinked.example/blob"))));
+
+        using var vm = CreateViewModel(dialogs: dialogs, picker: picker, blobs: blobs);
+        await Task.Yield();
+        var msgVm = vm.Messages.Should().ContainSingle().Subject;
+
+        await msgVm.DownloadAttachmentCommand.ExecuteAsync(msgVm.Model.Attachments[0]);
+
+        dialogs.ShownRequests.Should().ContainSingle(r => r.Title == "External Relay Attachment");
+        blobs.DownloadRequests.Should().BeEmpty();
+    }
+
+    private sealed class FakeDialogService : IDialogService
+    {
+        public List<DialogRequest> ShownRequests { get; } = new();
+        public DialogResult NextResult { get; set; } = DialogResult.None;
+
+        public Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default, IWindowHandle? host = null)
+        {
+            ShownRequests.Add(request);
+            return Task.FromResult(NextResult);
+        }
+    }
+
+    private sealed class FakeFilePickerService : IFilePickerService
+    {
+        public string? SavePath { get; set; }
+        public Action? OnSave { get; set; }
+        public (string Title, string SuggestedFileName, string? Extension, string? Label)? LastSave { get; private set; }
+
+        public Task<IReadOnlyList<string>> PickFilesAsync(string title, bool allowMultiple = false, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
+        public Task<string?> PickFolderAsync(string title, CancellationToken ct = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> SaveFileAsync(string title, string suggestedFileName, string? defaultExtension = null, string? fileTypeLabel = null, CancellationToken ct = default)
+        {
+            LastSave = (title, suggestedFileName, defaultExtension, fileTypeLabel);
+            OnSave?.Invoke();
+            return Task.FromResult(SavePath);
+        }
+    }
+
+    private sealed class FakeBlobStorageService : IBlobStorageService
+    {
+        public HashSet<BlobId> Cached { get; } = new();
+        public List<BlobDownloadRequest> DownloadRequests { get; } = new();
+        public byte[] DownloadPayload { get; set; } = [9, 8, 7];
+
+        public bool IsCachedLocally(BlobId blobId) => Cached.Contains(blobId);
+
+        public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(
+            BlobDownloadRequest request, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
+        {
+            DownloadRequests.Add(request);
+            return ValueTask.FromResult(DomainResult<BlobDownloadResult>.Success(
+                new BlobDownloadResult(new MemoryStream(DownloadPayload), "image/png", DownloadPayload.Length)));
+        }
+
+        public ValueTask<DomainResult<BlobUploadResult>> UploadBlobAsync(
+            BlobUploadRequest request, IProgress<TransferProgress>? progress = null, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+            BlobUploadRequest request, PublicIdentityId initiatorId, RelayEndpoint relayEndpoint,
+            IProgress<TransferProgress>? progress = null, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public ValueTask DeleteLocalCacheAsync(BlobId blobId, CancellationToken ct = default)
+        {
+            Cached.Remove(blobId);
+            return default;
+        }
+    }
+
+    private sealed class FakeToastService : IToastService
+    {
+        public List<(string Message, ToastKind Kind)> Shown { get; } = new();
+        public void Show(string message, ToastKind kind = ToastKind.Info) => Shown.Add((message, kind));
     }
 }

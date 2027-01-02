@@ -15,6 +15,7 @@ public sealed class OutboxWorkerTests
     private InMemoryOutboxRepository _outboxRepo = null!;
     private FakeTransportDispatcher _dispatcher = null!;
     private TestDateTimeProvider _timeProvider = null!;
+    private NoOpPairwiseDeviceEncryptor _pairwiseEncryptor = null!;
     private OutboxWorker _worker = null!;
 
     private ChannelId _channelId;
@@ -45,9 +46,9 @@ public sealed class OutboxWorkerTests
             new InMemoryPeerIdentityKeyPinStore(),
             new NoOpChannelLockService(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MismatchedDeviceHealer>.Instance);
-        var pairwiseEncryptor = new NoOpPairwiseDeviceEncryptor();
+        _pairwiseEncryptor = new NoOpPairwiseDeviceEncryptor();
         var groupDist = new FakeGroupKeyDistributionService();
-        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer, pairwiseEncryptor, peerDevices, groupDist,
+        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer, _pairwiseEncryptor, peerDevices, groupDist,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<OutboxWorker>.Instance);
 
         _channelId = ChannelId.New();
@@ -57,11 +58,19 @@ public sealed class OutboxWorkerTests
 
     private sealed class NoOpPairwiseDeviceEncryptor : Percolator.Application.Egress.IPairwiseDeviceEncryptor
     {
+        public Percolator.Domain.Common.DomainError? Failure { get; set; }
+        public Action<OutboxJob>? OnInvoke { get; set; }
+
         public ValueTask<Percolator.Domain.Common.DomainResult> EncryptForTargetDevicesAsync(
             OutboxJob job,
             IReadOnlyDictionary<DeviceId, Percolator.Domain.Identities.ValueObjects.PreKeyBundle>? healedBundles = null,
             CancellationToken ct = default)
-            => ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
+        {
+            OnInvoke?.Invoke(job);
+            return ValueTask.FromResult(Failure is null
+                ? Percolator.Domain.Common.DomainResult.Success()
+                : Percolator.Domain.Common.DomainResult.Failure(Failure.Value));
+        }
     }
 
     [Test]
@@ -98,6 +107,33 @@ public sealed class OutboxWorkerTests
         job.Status.Should().Be(OutboxStatus.Pending);
         job.RetryCount.Should().Be(1);
         job.NextAttemptAtUtc.Should().BeAfter(_timeProvider.UtcNow);
+    }
+
+    [Test]
+    public async Task ProcessBatchAsync_ContactTeardown_DropsJobWithoutResurrectingDeletedRow()
+    {
+        // A claimed job can outlive DeletePeerAsync: the row is deleted mid-flight and the
+        // encryptor's inside-gate check fails CONTACT_TEARDOWN. The worker must drop the
+        // job without RecordFailure/SaveAsync — saving would re-insert the deleted row
+        // with its unencrypted payload.
+        var route = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var job = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            route, "Hello"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        await _outboxRepo.SaveAsync(job);
+        _pairwiseEncryptor.Failure = new Percolator.Domain.Common.DomainError(
+            Percolator.Domain.Common.DomainErrorCodes.ContactTeardown, "deleted mid-flight");
+        _pairwiseEncryptor.OnInvoke = j => _outboxRepo.Remove(j.Id);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(1);
+        (await _outboxRepo.GetByIdAsync(job.Id)).Should().BeNull(
+            "the deleted row must not be resurrected by the terminal save");
+        job.RetryCount.Should().Be(0, "teardown is terminal — no retry backoff may be recorded");
+        _dispatcher.DispatchedJobs.Should().BeEmpty();
     }
 
     [Test]

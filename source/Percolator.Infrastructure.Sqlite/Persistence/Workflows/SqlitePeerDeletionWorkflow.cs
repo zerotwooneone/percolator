@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Connections;
 using Percolator.Application.Connections.Events;
+using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
@@ -24,17 +25,20 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
     private readonly IDbContextFactory<PercolatorDbContext> _dbFactory;
     private readonly IEventPublisher _eventPublisher;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IChannelLockService _channelLockService;
     private readonly ILogger<SqlitePeerDeletionWorkflow> _logger;
 
     public SqlitePeerDeletionWorkflow(
         IDbContextFactory<PercolatorDbContext> dbFactory,
         IEventPublisher eventPublisher,
         IDateTimeProvider timeProvider,
+        IChannelLockService channelLockService,
         ILogger<SqlitePeerDeletionWorkflow> logger)
     {
         _dbFactory = dbFactory ?? throw new ArgumentNullException(nameof(dbFactory));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -87,6 +91,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
         }
 
         List<Guid> channelGuids;
+        var pairwiseGates = await AcquirePairwiseGatesAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -135,6 +140,13 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             _logger.LogError(ex, "Peer deletion failed for {PeerId} owned by {OwnerId}", remotePeerId, ownerId);
             return DomainResult.Failure(new DomainError("PEER_DELETE_FAILED", "Failed to delete the peer."));
         }
+        finally
+        {
+            foreach (var gate in pairwiseGates)
+            {
+                gate.Dispose();
+            }
+        }
 
         await _eventPublisher.PublishAsync(new PeerContactDeletedEvent(
             ownerId,
@@ -153,6 +165,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
         }
 
         List<Guid> channelGuids;
+        var pairwiseGates = await AcquirePairwiseGatesAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -208,6 +221,13 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             _logger.LogError(ex, "Peer block failed for {PeerId} owned by {OwnerId}", remotePeerId, ownerId);
             return DomainResult.Failure(new DomainError("PEER_BLOCK_FAILED", "Failed to block the peer."));
         }
+        finally
+        {
+            foreach (var gate in pairwiseGates)
+            {
+                gate.Dispose();
+            }
+        }
 
         await _eventPublisher.PublishAsync(new PeerContactDeletedEvent(
             ownerId,
@@ -215,5 +235,59 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             channelGuids.Select(ChannelId.FromGuid).ToList(),
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
         return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Acquires the deterministic pairwise channel gates for every relay the pair has
+    /// state on (sessions, device registrations, mailbox routing, direct channels).
+    /// Session writers
+    /// (ingress pipeline, handshake responder/initiator, encryptor) all serialize on
+    /// the same ids, so holding these gates across the delete transaction prevents a
+    /// stale in-flight snapshot from being re-persisted after the rows are removed.
+    /// </summary>
+    private async Task<IReadOnlyList<IDisposable>> AcquirePairwiseGatesAsync(
+        PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken ct)
+    {
+        var ownerGuid = ownerId.Value;
+        var peerGuid = remotePeerId.Value;
+
+        List<Guid> relayGuids;
+        await using (var probe = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false))
+        {
+            relayGuids = await probe.VaultRatchetSessions
+                .Where(s => s.OwnerIdentityId == ownerGuid && s.RemotePeerId == peerGuid)
+                .Select(s => s.RelayIdentityId)
+                .Union(probe.PeerDeviceRegistrations
+                    .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerIdentityId == peerGuid)
+                    .Select(r => r.RelayIdentityId))
+                .Union(probe.PeerMailboxRouting
+                    .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid)
+                    .Select(r => r.RelayIdentityId))
+                .Union(probe.ChatChannels
+                    .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid && c.RelayIdentityId != null)
+                    .Select(c => c.RelayIdentityId!.Value))
+                .ToListAsync(ct).ConfigureAwait(false);
+            relayGuids.RemoveAll(g => g == Guid.Empty);
+        }
+
+        var gates = new List<IDisposable>();
+        try
+        {
+            foreach (var lockId in relayGuids
+                .Select(g => ChannelId.DeterministicForDirect(ownerId, remotePeerId, PublicIdentityId.FromGuid(g)))
+                .OrderBy(c => c.Value))
+            {
+                gates.Add(await _channelLockService.AcquireLockAsync(lockId, ct).ConfigureAwait(false));
+            }
+            return gates;
+        }
+        catch
+        {
+            foreach (var gate in gates)
+            {
+                gate.Dispose();
+            }
+            throw;
+        }
     }
 }

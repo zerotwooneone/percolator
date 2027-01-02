@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Percolator.Application.Connections;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
@@ -35,6 +36,9 @@ public static class ApplicationServiceCollectionExtensions
         // responder owns inbound payload dispatch and pending-handshake completion.
         services.AddScoped<IHandshakeInitiator, HandshakeInitiator>();
         services.AddScoped<IHandshakeResponder, HandshakeResponder>();
+        // Plugin-contributed initial payload (e.g. chat ProfileCapability): TryAdd keeps
+        // the app-layer registration authoritative; the null default yields SessionGreeting.
+        services.TryAddScoped<Percolator.PluginSdk.Profiles.IInitialHandshakePayloadProvider, NullInitialHandshakePayloadProvider>();
 
         // Egress / ingress pipelines
         services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
@@ -42,6 +46,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<OutboundEgressPipeline>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddSingleton<DecryptionErrorReceiptRateLimiter>();
+        services.AddSingleton<ShareBackRateLimiter>();
 
         // Delivery
         services.AddScoped<OutboxWorker>();

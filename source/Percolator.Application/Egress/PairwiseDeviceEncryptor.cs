@@ -10,6 +10,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
@@ -103,6 +104,22 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
 
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
+            // Re-validate consent basis inside the gate: an outbox job can outlive peer
+            // deletion or blocking (dequeued into memory before the rows were removed).
+            // With no usable contact the only legitimate recipient is a group channel
+            // (active group co-member SKDMs); a surviving direct channel must not let a
+            // job encrypt for a deleted, blocked, or restaged peer.
+            var contact = await _contactRepo.GetByPeerIdAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false);
+            var contactUsable = contact != null
+                && contact.TrustLevel != PeerTrustLevel.Blocked
+                && contact.State is ContactState.Active or ContactState.PendingOutbound;
+            if (!contactUsable &&
+                await _channelRepo.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false) == null)
+            {
+                return DomainResult.Failure(new DomainError(
+                    DomainErrorCodes.ContactTeardown, "Recipient contact/channel was deleted or blocked before this outbox job was encrypted."));
+            }
+
             var targets = await ResolveTargetDeviceMapAsync(job, targetId, ct).ConfigureAwait(false);
             if (targets.Count == 0)
             {

@@ -45,6 +45,8 @@ public sealed class HandshakeServiceTests
     private InMemoryPeerIdentityKeyPinStore _identityKeyPinStore = null!;
     private FakeLocalDeviceContext _localDeviceContext = null!;
     private NoOpGroupStateSynchronizer _groupStateSynchronizer = null!;
+    private FakePayloadSender _payloadSender = null!;
+    private FakeInitialHandshakePayloadProvider _initialPayloadProvider = null!;
     private HandshakeInitiator _handshakeInitiator = null!;
     private HandshakeResponder _handshakeResponder = null!;
 
@@ -80,6 +82,8 @@ public sealed class HandshakeServiceTests
         _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
         _identityKeyPinStore = new InMemoryPeerIdentityKeyPinStore();
         _groupStateSynchronizer = new NoOpGroupStateSynchronizer();
+        _payloadSender = new FakePayloadSender();
+        _initialPayloadProvider = new FakeInitialHandshakePayloadProvider();
 
         _localDeviceContext = new FakeLocalDeviceContext(DeviceId.Primary);
 
@@ -143,7 +147,11 @@ public sealed class HandshakeServiceTests
                 retryDelay: TimeSpan.FromMilliseconds(1)),
             _identityKeyPinStore,
             new Percolator.Application.Services.KeyedSemaphoreLockService(),
-            _wirePacker);
+            _wirePacker,
+            _payloadSender,
+            _initialPayloadProvider,
+            new ShareBackRateLimiter(_timeProvider),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<HandshakeResponder>.Instance);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -167,7 +175,9 @@ public sealed class HandshakeServiceTests
     private PreKeyBundle CreateBobPreKeyBundle(
         out EphemeralPrivateKey bobSpkPriv,
         out EphemeralPrivateKey bobOpkPriv,
-        out PqPreKeyMaterial bobPqMaterial)
+        out PqPreKeyMaterial bobPqMaterial,
+        uint oneTimePreKeyId = 42,
+        uint pqPreKeyId = 7)
     {
         var spkPair = _cryptoEngine.GenerateEphemeralKeyPair();
         bobSpkPriv = spkPair.PrivateKey;
@@ -179,7 +189,7 @@ public sealed class HandshakeServiceTests
 
         var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
         var pqSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_bobPrivKey, pqPub.Span));
-        bobPqMaterial = new PqPreKeyMaterial(new PqPreKeyId(7), pqPriv, pqPub, pqSig);
+        bobPqMaterial = new PqPreKeyMaterial(new PqPreKeyId(pqPreKeyId), pqPriv, pqPub, pqSig);
 
         return new PreKeyBundle(
             _bobDeviceId,
@@ -188,11 +198,38 @@ public sealed class HandshakeServiceTests
             spkPair.PublicKey,
             DeviceLinkProof.FromBytes(spkSig),
             SignedPreKeyId.First,
-            new PqPreKeyId(7),
+            new PqPreKeyId(pqPreKeyId),
             pqPub,
             pqSig,
-            OneTimePreKeyId: 42,
+            OneTimePreKeyId: oneTimePreKeyId,
             OneTimePreKey: opkPair.PublicKey);
+    }
+
+    private PreKeyBundle CreateAlicePreKeyBundle()
+    {
+        var spkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var opkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+        using (spkPair.PrivateKey)
+        using (opkPair.PrivateKey)
+        using (pqPriv)
+        {
+            var spkSig = _cryptoEngine.SignEd25519(_alicePrivKey, spkPair.PublicKey.Span);
+            var pqSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_alicePrivKey, pqPub.Span));
+
+            return new PreKeyBundle(
+                _aliceDeviceId,
+                RegistrationId.GenerateRandom(),
+                _aliceIdentityKey,
+                spkPair.PublicKey,
+                DeviceLinkProof.FromBytes(spkSig),
+                SignedPreKeyId.First,
+                new PqPreKeyId(7),
+                pqPub,
+                pqSig,
+                OneTimePreKeyId: 42,
+                OneTimePreKey: opkPair.PublicKey);
+        }
     }
 
     /// <summary>Stores the bundle's ECC and PQ one-time pre-keys in Bob's local store.</summary>
@@ -203,7 +240,7 @@ public sealed class HandshakeServiceTests
         PqPreKeyMaterial bobPqMaterial)
     {
         await _preKeyStore.StoreSignedPreKeyAsync(_bobId, DeviceId.Primary, bobSpkPriv, bobBundle.SignedPreKey, bobBundle.SignedPreKeySignature);
-        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary, [new OneTimePreKeyMaterial(42, bobOpkPriv, bobBundle.OneTimePreKey!)]);
+        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary, [new OneTimePreKeyMaterial(bobBundle.OneTimePreKeyId, bobOpkPriv, bobBundle.OneTimePreKey!)]);
         await _preKeyStore.StorePqOneTimePreKeysAsync(_bobId, DeviceId.Primary, [bobPqMaterial]);
         // The store clones; the test-owned original must not linger.
         bobPqMaterial.PrivateKey.Dispose();
@@ -716,6 +753,8 @@ public sealed class HandshakeServiceTests
             .Should().BeTrue();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, device2, TestRelayIdentityId))
             .Should().BeTrue();
+        _payloadSender.SentPayloads.Should().BeEmpty(
+            "pending-completion processing never share-backs — the approval ceremony owns that share-back");
     }
 
     [Test]
@@ -762,7 +801,7 @@ public sealed class HandshakeServiceTests
     /// creation, and AD-bound encryption of the piggybacked chat payload. Each call
     /// generates a fresh ephemeral key, so successive envelopes pass the replay filter.
     /// </summary>
-    private InboundHandshakeEnvelope BuildAliceEnvelope(PreKeyBundle bobBundle, byte[] payloadData, uint? oneTimePreKeyId = 42)
+    private InboundHandshakeEnvelope BuildAliceEnvelope(PreKeyBundle bobBundle, byte[] payloadData, uint? oneTimePreKeyId = 42, AppId? appId = null)
     {
         var x3dhInitResult = X3dhAgreement.Initiate(_alicePrivKey, _aliceIdentityKey, bobBundle, _cryptoEngine).Value!;
         var aliceSession = DirectRatchetSession.CreateFromX3dhInitiator(
@@ -778,7 +817,7 @@ public sealed class HandshakeServiceTests
         var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
         var ratchetHeader = new RatchetHeader(localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!, counter, aliceSession.PreviousSendingChainLength);
         byte[] inner = new byte[1 + payloadData.Length];
-        inner[0] = AppId.Chat.Value;
+        inner[0] = (appId ?? AppId.Chat).Value;
         Buffer.BlockCopy(payloadData, 0, inner, 1, payloadData.Length);
 
         byte[] initialCiphertext;
@@ -804,6 +843,227 @@ public sealed class HandshakeServiceTests
             EncryptedPayload: initialCiphertext,
             ReceivedAtUtc: DateTimeOffset.UtcNow,
             SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_FreshPeerInitiationFromActiveContact_SendsShareBack()
+    {
+        // Arrange: approved contact, fresh PreKey initiation (Case 2 commit, placement Active).
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
+        _appRouter.RegisterHandler(chatHandler);
+
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: the responder share-back went out on the pairwise channel.
+        result.IsSuccess.Should().BeTrue();
+        var pairwiseChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, TestRelayIdentityId);
+        _payloadSender.SentPayloads.Should().ContainSingle(ctx =>
+            ctx.SenderIdentityId == _bobId &&
+            ctx.RecipientIdentityId == _aliceId &&
+            ctx.RecipientDeviceId == _aliceDeviceId &&
+            ctx.ChannelId == pairwiseChannelId &&
+            ctx.AppId == AppId.Chat &&
+            ctx.Route == Percolator.PluginSdk.DeliveryRoute.RelayedOneToOne);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_RetransmittedInitiation_DoesNotSendShareBackTwice()
+    {
+        // Arrange
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+
+        // Act: same envelope retransmitted — matched InitiatorBaseKey takes Case 1.
+        await _handshakeResponder.ReceiveInvitationAsync(envelope);
+        await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: exactly one share-back total — retransmissions produce no duplicate.
+        _payloadSender.SentPayloads.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_SecondFreshInitiationWithinCooldown_ReplacesSessionAndSuppressesShareBack()
+    {
+        // Arrange
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+
+        var envelope1 = BuildAliceEnvelope(bobBundle, "first"u8.ToArray());
+        // Second fresh initiation: fresh one-time pre-keys (the first handshake consumed OPK 42 / PQ key 7).
+        var bobBundle2 = CreateBobPreKeyBundle(out var bobSpkPriv2, out var bobOpkPriv2, out var pqMaterial2,
+            oneTimePreKeyId: 43, pqPreKeyId: 8);
+        await StoreBobPreKeysAsync(bobBundle2, bobSpkPriv2, bobOpkPriv2, pqMaterial2);
+        var envelope2 = BuildAliceEnvelope(bobBundle2, "second"u8.ToArray(), oneTimePreKeyId: 43);
+
+        // Act
+        var result1 = await _handshakeResponder.ReceiveInvitationAsync(envelope1);
+        var result2 = await _handshakeResponder.ReceiveInvitationAsync(envelope2);
+
+        // Assert: session is replaced, but the per-peer share-back cooldown suppresses a second send.
+        result1.IsSuccess.Should().BeTrue();
+        result2.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().HaveCount(1);
+        var record = await _sessionRepo.GetRecordAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        record!.ActiveSession.Should().NotBeNull();
+        record.ArchivedSessions.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_FreshInitiationAfterCooldown_SendsShareBackAgain()
+    {
+        // Arrange
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+
+        var envelope1 = BuildAliceEnvelope(bobBundle, "first"u8.ToArray());
+        var bobBundle2 = CreateBobPreKeyBundle(out var bobSpkPriv2, out var bobOpkPriv2, out var pqMaterial2,
+            oneTimePreKeyId: 43, pqPreKeyId: 8);
+        await StoreBobPreKeysAsync(bobBundle2, bobSpkPriv2, bobOpkPriv2, pqMaterial2);
+        var envelope2 = BuildAliceEnvelope(bobBundle2, "second"u8.ToArray(), oneTimePreKeyId: 43);
+
+        // Act: cooldown expires between the two fresh initiations.
+        await _handshakeResponder.ReceiveInvitationAsync(envelope1);
+        _timeProvider.UtcNow += ShareBackRateLimiter.ShareBackTtl + TimeSpan.FromSeconds(1);
+        var result2 = await _handshakeResponder.ReceiveInvitationAsync(envelope2);
+
+        // Assert
+        result2.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_SessionGreetingInitiation_DoesNotShareBack()
+    {
+        // Arrange: a healing re-initiation carries SessionGreeting, not a real greeting
+        // payload — share-backing it would be a silent liveness oracle.
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        var envelope = BuildAliceEnvelope(bobBundle, Array.Empty<byte>(), appId: AppId.SessionGreeting);
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: session commits, no share-back emitted.
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_SimultaneousInitiationTieBreakLoss_ArchivesAndSuppressesShareBack()
+    {
+        // Arrange: Bob's own unacknowledged initiation (LocalNew) occupies the active
+        // slot; Alice's simultaneous initiation that loses the InitiatorBaseKey
+        // tie-break commits Archived and must not emit a redundant share-back.
+        // ApplicationTestCryptoEngine derives ephemeral keys from a monotonic counter,
+        // so building Alice's envelope before Bob's X3DH init guarantees her
+        // SenderEphemeralKey is lexicographically smaller (loses the tie-break).
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+        var envelope = BuildAliceEnvelope(bobBundle, "alice hello"u8.ToArray());
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        var initiate = await _handshakeInitiator.InitiateHandshakeAsync(
+            _bobId,
+            _bobDeviceId,
+            _aliceId,
+            relayEndpoint,
+            TestRelayIdentityId,
+            CreateAlicePreKeyBundle(),
+            AppId.Chat,
+            "bob hello"u8.ToArray());
+        initiate.IsSuccess.Should().BeTrue();
+
+        var recordBefore = await _sessionRepo.GetRecordAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        var bobInitiatorBaseKey = recordBefore!.ActiveSession!.InitiatorBaseKey;
+        envelope.SenderEphemeralKey.Span.SequenceCompareTo(bobInitiatorBaseKey.Span)
+            .Should().BeLessThanOrEqualTo(0, "Alice's initiation must lose the tie-break to land Archived");
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: session archived, Bob's in-flight initiation still active, no share-back.
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        var record = await _sessionRepo.GetRecordAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        record!.ActiveSession!.InitiatorBaseKey.Span.SequenceEqual(bobInitiatorBaseKey.Span).Should().BeTrue();
+        record.ArchivedSessions.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_UnknownSender_NoShareBack()
+    {
+        // Arrange: no contact — quarantine path.
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+
+        // Act
+        await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().NotBeEmpty();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_RejectedContact_QuarantinesAndDoesNotShareBack()
+    {
+        // Arrange: previously rejected (not blocked) contact — consent must restage.
+        await MakeAliceTrustedContactAsync();
+        var contact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
+        contact!.Reject(block: false, _timeProvider).IsSuccess.Should().BeTrue();
+        await _contactRepo.SaveAsync(contact);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+
+        // Act
+        await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: staged + reopened for approval, never silently re-accepted, no share-back.
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().NotBeEmpty();
+        (await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId))!.State
+            .Should().Be(ContactState.PendingApproval);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_ShareBackSendFailure_StillReturnsSuccess()
+    {
+        // Arrange
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        _appRouter.RegisterHandler(new FakeAppPayloadHandler(AppId.Chat));
+        _payloadSender.ResultToReturn = Percolator.Domain.Common.DomainResult.Failure(
+            new Percolator.Domain.Common.DomainError("SEND_FAILED", "boom"));
+
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+
+        // Act + Assert: share-back failure is non-fatal — session still installs.
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+        result.IsSuccess.Should().BeTrue();
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
     }
 
     private async Task MakeAliceTrustedContactAsync()
@@ -911,6 +1171,7 @@ public sealed class HandshakeServiceTests
         (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().BeEmpty();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
         (await _identityKeyPinStore.GetPinnedKeyAsync(_bobId, _aliceId)).Should().Be(envelope.SenderIdentityKey);
+        _payloadSender.SentPayloads.Should().BeEmpty("group-scoped envelopes never trigger a direct-channel share-back");
     }
 
     [Test]
@@ -1166,7 +1427,13 @@ public sealed class HandshakeServiceTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
 
         // Alice initiates -> the active session carries PendingPreKey; the 0-RTT greeting
-        // consumed counter 0 on the sending chain.
+        // consumed counter 0 on the sending chain. Consent basis for the outbox encryptor.
+        await _contactRepo.SaveAsync(new PeerContact(
+            _aliceId,
+            _bobId,
+            ContactNickname.Create("Bob", _bobId),
+            PeerTrustLevel.Tofu,
+            _timeProvider.UtcNow));
         var initResult = await _handshakeInitiator.InitiateHandshakeAsync(
             _aliceId, _aliceDeviceId, _bobId, relayEndpoint, TestRelayIdentityId, bobBundle,
             AppId.Chat, "first"u8.ToArray());
