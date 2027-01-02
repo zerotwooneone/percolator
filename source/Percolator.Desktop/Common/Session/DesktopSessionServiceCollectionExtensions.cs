@@ -74,6 +74,9 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Conversation state and query services (DESK-06) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
         services.AddSingleton<IConversationStateService, ConversationStateService>();
+        // Dismissed-transfer strip state (UI-REFINE): session-scoped so ids never bleed
+        // across persona switches or linger after vault lock.
+        services.AddSingleton<ITransferDismissalService, TransferDismissalService>();
         services.AddTransient<ChatsSidebarViewModel>();
         services.AddSingleton<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService,
             Percolator.Desktop.Features.Transports.Services.PendingRequestActionService>();
@@ -171,6 +174,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<Percolator.Application.Ports.IPortReservationService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IClipboardService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<ILauncherService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IImageDownscalerService>());

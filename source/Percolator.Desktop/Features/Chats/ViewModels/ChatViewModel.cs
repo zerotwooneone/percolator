@@ -83,6 +83,8 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IClipboardService _clipboardService;
     private readonly IDesktopSettingsRepository _settingsRepository;
     private readonly IInspectorActionService _inspectorActions;
+    private readonly ILauncherService _launcher;
+    private readonly ITransferDismissalService _transferDismissal;
     private PublicIdentityId? _remotePeerId;
 
     /// <summary>
@@ -172,6 +174,21 @@ public sealed partial class ChatViewModel : ViewModelBase
     [ObservableProperty]
     private bool _hasActiveTransfers;
 
+    /// <summary>Transfer-strip expansion state; the header chevron binds TwoWay.</summary>
+    [ObservableProperty]
+    private bool _isTransfersExpanded = true;
+
+    /// <summary>Header summary — "N transfers · X/s", "N completed", or "N transfer(s)".</summary>
+    [ObservableProperty]
+    private string _transfersSummaryText = string.Empty;
+
+    /// <summary>True while any listed transfer is Completed/Failed/Cancelled (dismiss-all affordance).</summary>
+    [ObservableProperty]
+    private bool _hasDismissibleTransfers;
+
+    /// <summary>Guards the first-load collapse so it runs once per VM instance.</summary>
+    private bool _transfersExpansionInitialized;
+
     [ObservableProperty]
     private bool _is1To1Conversation;
 
@@ -241,6 +258,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         IClipboardService clipboardService,
         IDesktopSettingsRepository settingsRepository,
         IInspectorActionService inspectorActions,
+        ILauncherService launcherService,
+        ITransferDismissalService transferDismissalService,
         IEventSubscriber eventSubscriber)
     {
         _channelId = channelId;
@@ -271,6 +290,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
+        _launcher = launcherService ?? throw new ArgumentNullException(nameof(launcherService));
+        _transferDismissal = transferDismissalService ?? throw new ArgumentNullException(nameof(transferDismissalService));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
@@ -1667,73 +1688,235 @@ public sealed partial class ChatViewModel : ViewModelBase
         await RefreshPendingIntroductionsAsync().ConfigureAwait(true);
     }
 
+    /// <summary>
+    /// Thin orchestrator: fetch all sessions → load dismissed ids → reconcile the strip
+    /// → update the header summary → prune stale dismissal ids. Each stage is a private step.
+    /// </summary>
     public async Task RefreshTransfersAsync()
     {
         try
         {
-            var match = FindConversation();
-            var recipientId = match?.PeerOrGroupId;
-
             var all = await _fileTransferQueryService.GetAllTransfersAsync().ConfigureAwait(true);
-            var relevant = all.Where(t =>
-                (t.ChannelId.HasValue && t.ChannelId.Value == _channelId) ||
-                (!t.ChannelId.HasValue && recipientId.HasValue && recipientId.Value.IsValid && t.InitiatorId == recipientId.Value)).ToList();
+            var dismissed = await _transferDismissal.GetDismissedAsync().ConfigureAwait(true);
+            ReconcileTransfers(all, dismissed);
+            UpdateTransfersSummary();
 
-            lock (_transfersLock)
-            {
-                var existingById = _transfersList.ToDictionary(t => t.SessionId);
-                var activeIds = new HashSet<TransferSessionId>();
-
-                foreach (var model in relevant)
-                {
-                    activeIds.Add(model.SessionId);
-                    if (existingById.TryGetValue(model.SessionId, out var existingItem))
-                    {
-                        existingItem.UpdateState(
-                            model.DownloadedBytes.Bytes,
-                            model.TotalBytes.Bytes,
-                            model.Status,
-                            model.DownloadSpeed.BytesPerSecond,
-                            model.ConnectedPeers.Count,
-                            model.ConnectedStreams.Count);
-                    }
-                    else
-                    {
-                        var newItem = new FileTransferItemViewModel(
-                            model.SessionId,
-                            model.RootName.Value,
-                            model.TotalBytes.Bytes,
-                            model.DownloadedBytes.Bytes,
-                            model.Status,
-                            model.DownloadSpeed.BytesPerSecond,
-                            model.ConnectedPeers.Count,
-                            model.ConnectedStreams.Count,
-                            onAccept: AcceptTransferAsync,
-                            onCancel: CancelTransferAsync,
-                            onPause: PauseTransferAsync,
-                            onResume: ResumeTransferAsync,
-                            onStopSeeding: StopSeedingAsync);
-
-                        _transfersList.Add(newItem);
-                    }
-                }
-
-                for (int i = _transfersList.Count - 1; i >= 0; i--)
-                {
-                    if (!activeIds.Contains(_transfersList[i].SessionId))
-                    {
-                        _transfersList[i].Dispose();
-                        _transfersList.RemoveAt(i);
-                    }
-                }
-
-                HasActiveTransfers = _transfersList.Count > 0;
-            }
+            // Prune against the unfiltered session set — pruning against _transfersList
+            // (channel- and dismissal-filtered) would delete every stored id and resurrect
+            // all dismissed transfers on the next refresh.
+            _ = _transferDismissal.PruneAsync(all.Select(t => t.SessionId));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error refreshing file transfers for channel {ChannelId}", _channelId);
         }
+    }
+
+    /// <summary>Channel + dismissal filter, then add/update/remove the strip rows under the lock.</summary>
+    private void ReconcileTransfers(
+        IReadOnlyList<TransferSessionReadModel> all,
+        IReadOnlySet<TransferSessionId> dismissed)
+    {
+        var match = FindConversation();
+        var recipientId = match?.PeerOrGroupId;
+
+        var relevant = all.Where(t =>
+            ((t.ChannelId.HasValue && t.ChannelId.Value == _channelId) ||
+            (!t.ChannelId.HasValue && recipientId.HasValue && recipientId.Value.IsValid && t.InitiatorId == recipientId.Value))
+            && !dismissed.Contains(t.SessionId)).ToList();
+
+        lock (_transfersLock)
+        {
+            var existingById = _transfersList.ToDictionary(t => t.SessionId);
+            var activeIds = new HashSet<TransferSessionId>();
+            var sawNewItem = false;
+            var sawPendingConsent = false;
+
+            foreach (var model in relevant)
+            {
+                activeIds.Add(model.SessionId);
+                if (existingById.TryGetValue(model.SessionId, out var existingItem))
+                {
+                    existingItem.UpdateState(
+                        model.DownloadedBytes.Bytes,
+                        model.TotalBytes.Bytes,
+                        model.Status,
+                        model.DownloadSpeed.BytesPerSecond,
+                        model.ConnectedPeers.Count,
+                        model.ConnectedStreams.Count);
+                }
+                else
+                {
+                    var newItem = new FileTransferItemViewModel(
+                        model.SessionId,
+                        model.RootName.Value,
+                        model.TotalBytes.Bytes,
+                        model.DownloadedBytes.Bytes,
+                        model.Status,
+                        model.DownloadSpeed.BytesPerSecond,
+                        model.ConnectedPeers.Count,
+                        model.ConnectedStreams.Count,
+                        onAccept: AcceptTransferAsync,
+                        onCancel: CancelTransferAsync,
+                        onPause: PauseTransferAsync,
+                        onResume: ResumeTransferAsync,
+                        onStopSeeding: StopSeedingAsync,
+                        localRootPath: model.LocalRootPath,
+                        onDismiss: DismissTransferAsync,
+                        onOpenFolder: OpenTransferFolderAsync,
+                        onReveal: RevealTransferAsync);
+
+                    _transfersList.Add(newItem);
+                    sawNewItem = true;
+                }
+
+                if (model.Status == TransferSessionState.PendingConsent)
+                {
+                    sawPendingConsent = true;
+                }
+            }
+
+            for (int i = _transfersList.Count - 1; i >= 0; i--)
+            {
+                if (!activeIds.Contains(_transfersList[i].SessionId))
+                {
+                    _transfersList[i].Dispose();
+                    _transfersList.RemoveAt(i);
+                }
+            }
+
+            // First load only: a chat reopened with only terminal transfers starts collapsed.
+            if (!_transfersExpansionInitialized)
+            {
+                _transfersExpansionInitialized = true;
+                if (_transfersList.Count > 0 && _transfersList.All(t =>
+                        t.Status is TransferSessionState.Completed
+                        or TransferSessionState.Failed
+                        or TransferSessionState.Cancelled))
+                {
+                    IsTransfersExpanded = false;
+                }
+            }
+
+            // New arrivals or consent-needing rows always pull the strip open.
+            if (sawNewItem || sawPendingConsent)
+            {
+                IsTransfersExpanded = true;
+            }
+        }
+    }
+
+    /// <summary>Single funnel for all strip header state — count, aggregate speed, dismiss affordance.</summary>
+    private void UpdateTransfersSummary()
+    {
+        lock (_transfersLock)
+        {
+            var n = _transfersList.Count;
+            HasActiveTransfers = n > 0;
+
+            var label = n == 1 ? "1 transfer" : $"{n} transfers";
+            var bps = _transfersList.Where(t => t.Status == TransferSessionState.InFlight).Sum(t => t.SpeedBps);
+            if (bps > 0)
+            {
+                label += $" · {FileTransferItemViewModel.FormatBytes((long)bps)}/s";
+            }
+            else if (n > 0 && _transfersList.All(t => t.IsCompleted))
+            {
+                label = $"{n} completed";
+            }
+
+            TransfersSummaryText = label;
+            HasDismissibleTransfers = _transfersList.Any(t => t.CanDismiss);
+        }
+    }
+
+    /// <summary>Persist the dismissal, then drop the row immediately so the strip never goes stale.</summary>
+    public async Task DismissTransferAsync(TransferSessionId sessionId)
+    {
+        await _transferDismissal.DismissAsync(sessionId).ConfigureAwait(true);
+        lock (_transfersLock)
+        {
+            var item = _transfersList.FirstOrDefault(t => t.SessionId == sessionId);
+            if (item is not null)
+            {
+                item.Dispose();
+                _transfersList.Remove(item);
+            }
+        }
+
+        UpdateTransfersSummary();
+    }
+
+    /// <summary>Opens inside the transfer's local folder (completed rows with local output).</summary>
+    public async Task OpenTransferFolderAsync(TransferSessionId sessionId)
+    {
+        RootDirectoryPath? root;
+        lock (_transfersLock)
+        {
+            root = _transfersList.FirstOrDefault(t => t.SessionId == sessionId)?.LocalRootPath;
+        }
+
+        if (root is null)
+        {
+            return;
+        }
+
+        if (!await _launcher.OpenDirectoryAsync(root.Value).ConfigureAwait(true))
+        {
+            _toastService.Show("Transfer output no longer exists on disk", ToastKind.Warning);
+        }
+    }
+
+    /// <summary>Highlights the transfer's local folder in its parent directory (explorer /select).</summary>
+    public async Task RevealTransferAsync(TransferSessionId sessionId)
+    {
+        RootDirectoryPath? root;
+        lock (_transfersLock)
+        {
+            root = _transfersList.FirstOrDefault(t => t.SessionId == sessionId)?.LocalRootPath;
+        }
+
+        if (root is null)
+        {
+            return;
+        }
+
+        if (!await _launcher.RevealInFileManagerAsync(root).ConfigureAwait(true))
+        {
+            _toastService.Show("Transfer output no longer exists on disk", ToastKind.Warning);
+        }
+    }
+
+    /// <summary>Dismiss-all-finished: one atomic settings write, then strip removal under the lock.</summary>
+    [RelayCommand]
+    private async Task DismissAllCompletedAsync()
+    {
+        List<TransferSessionId> ids;
+        lock (_transfersLock)
+        {
+            ids = _transfersList.Where(t => t.CanDismiss).Select(t => t.SessionId).ToList();
+        }
+
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        await _transferDismissal.DismissManyAsync(ids).ConfigureAwait(true);
+        lock (_transfersLock)
+        {
+            var dismissedIds = ids.ToHashSet();
+            for (int i = _transfersList.Count - 1; i >= 0; i--)
+            {
+                if (dismissedIds.Contains(_transfersList[i].SessionId))
+                {
+                    _transfersList[i].Dispose();
+                    _transfersList.RemoveAt(i);
+                }
+            }
+        }
+
+        UpdateTransfersSummary();
     }
 
     private void TeardownTransfersOnLock()

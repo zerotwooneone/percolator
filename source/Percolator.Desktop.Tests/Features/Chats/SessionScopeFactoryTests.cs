@@ -92,6 +92,9 @@ public sealed class SessionScopeFactoryTests
             .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((uint?)null);
         services.AddSingleton(inspectorActionsMock.Object);
+        services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.ILauncherService>());
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.ITransferDismissalService>(
+            new Percolator.Desktop.Features.Chats.Services.TransferDismissalService(settingsRepoMock.Object));
         services.AddSingleton(Mock.Of<Percolator.Apps.Chat.Features.Media.IRelayedAttachmentUploadService>());
         services.AddSingleton<ILogger<ChatComposerViewModel>>(NullLogger<ChatComposerViewModel>.Instance);
         services.AddTransient(_ => new EmojiPickerViewModel(

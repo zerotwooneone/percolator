@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Desktop.ViewModels;
 
 public sealed partial class FileTransferItemViewModel : ViewModelBase
@@ -62,13 +63,39 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
     private bool _isStalled;
 
     [ObservableProperty]
+    private bool _isCancelled;
+
+    [ObservableProperty]
+    private bool _canDismiss;
+
+    [ObservableProperty]
+    private bool _hasLocalOutput;
+
+    /// <summary>Completed rows with bytes on disk get the open-folder / reveal affordances.</summary>
+    [ObservableProperty]
+    private bool _hasCompletedLocalOutput;
+
+    [ObservableProperty]
+    private bool _showProgress;
+
+    [ObservableProperty]
     private string? _failureFeedback;
+
+    /// <summary>Local destination/source root when the session produced or consumed local bytes.</summary>
+    [ObservableProperty]
+    private RootDirectoryPath? _localRootPath;
+
+    /// <summary>Last reported download rate (bytes/sec); feeds the strip's aggregate summary.</summary>
+    internal double SpeedBps { get; private set; }
 
     private readonly Func<TransferSessionId, Task>? _onAccept;
     private readonly Func<TransferSessionId, Task>? _onCancel;
     private readonly Func<TransferSessionId, Task>? _onPause;
     private readonly Func<TransferSessionId, Task>? _onResume;
     private readonly Func<TransferSessionId, Task>? _onStopSeeding;
+    private readonly Func<TransferSessionId, Task>? _onDismiss;
+    private readonly Func<TransferSessionId, Task>? _onOpenFolder;
+    private readonly Func<TransferSessionId, Task>? _onReveal;
 
     public FileTransferItemViewModel(
         TransferSessionId sessionId,
@@ -83,7 +110,11 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
         Func<TransferSessionId, Task>? onCancel = null,
         Func<TransferSessionId, Task>? onPause = null,
         Func<TransferSessionId, Task>? onResume = null,
-        Func<TransferSessionId, Task>? onStopSeeding = null)
+        Func<TransferSessionId, Task>? onStopSeeding = null,
+        RootDirectoryPath? localRootPath = null,
+        Func<TransferSessionId, Task>? onDismiss = null,
+        Func<TransferSessionId, Task>? onOpenFolder = null,
+        Func<TransferSessionId, Task>? onReveal = null)
     {
         SessionId = sessionId;
         _rootBundleName = rootBundleName;
@@ -95,6 +126,10 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
         _onPause = onPause;
         _onResume = onResume;
         _onStopSeeding = onStopSeeding;
+        _localRootPath = localRootPath;
+        _onDismiss = onDismiss;
+        _onOpenFolder = onOpenFolder;
+        _onReveal = onReveal;
 
         UpdateState(downloadedBytes, totalBytes, status, speedBps, connectedPeers, connectedStreams);
     }
@@ -119,6 +154,7 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
             ? $"{FormatBytes(downloadedBytes)} / {FormatBytes(totalBytes)} ({ProgressPercentage:F1}%)"
             : $"{FormatBytes(downloadedBytes)}";
 
+        SpeedBps = speedBps;
         SpeedText = speedBps > 0 ? $"{FormatBytes((long)speedBps)}/s" : string.Empty;
         PeersText = connectedPeers > 0 ? $"{connectedPeers} peers ({connectedStreams} streams)" : "Direct P2P";
 
@@ -143,6 +179,14 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
         IsCompleted = status == TransferSessionState.Completed;
         IsFailed = status == TransferSessionState.Failed;
         IsStalled = status == TransferSessionState.Stalled;
+        IsCancelled = status == TransferSessionState.Cancelled;
+        CanDismiss = status is TransferSessionState.Completed
+            or TransferSessionState.Failed
+            or TransferSessionState.Cancelled;
+        HasLocalOutput = LocalRootPath is not null;
+        HasCompletedLocalOutput = IsCompleted && HasLocalOutput;
+        ShowProgress = status is not TransferSessionState.Completed
+            and not TransferSessionState.PendingConsent;
 
         if (IsFailed)
         {
@@ -158,7 +202,7 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
         }
     }
 
-    private static string FormatBytes(long bytes)
+    internal static string FormatBytes(long bytes)
     {
         if (bytes < 1024) return $"{bytes} B";
         if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
@@ -180,4 +224,13 @@ public sealed partial class FileTransferItemViewModel : ViewModelBase
 
     [RelayCommand]
     private Task StopSeedingAsync() => _onStopSeeding?.Invoke(SessionId) ?? Task.CompletedTask;
+
+    [RelayCommand]
+    private Task DismissAsync() => _onDismiss?.Invoke(SessionId) ?? Task.CompletedTask;
+
+    [RelayCommand]
+    private Task OpenFolderAsync() => _onOpenFolder?.Invoke(SessionId) ?? Task.CompletedTask;
+
+    [RelayCommand]
+    private Task RevealAsync() => _onReveal?.Invoke(SessionId) ?? Task.CompletedTask;
 }

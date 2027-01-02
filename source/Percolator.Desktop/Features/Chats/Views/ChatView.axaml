@@ -9,6 +9,14 @@
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatView"
              x:DataType="vm:ChatViewModel">
 
+    <UserControl.Styles>
+        <!-- Collapsed strip header: chevron points right; expanded = down. -->
+        <Style Selector="ToggleButton.section-toggle:not(:checked) common|NerdIcon">
+            <Setter Property="RenderTransform" Value="rotate(-90)" />
+            <Setter Property="RenderTransformOrigin" Value="50% 50%" />
+        </Style>
+    </UserControl.Styles>
+
     <!-- Wave 3 composition: one 48px header (peer avatar + title | timer |
          introduce | inspector toggle) + intro banner + transfers strip + F2
          transcript surface + F3 composer. Message chrome lives in the bubble
@@ -131,13 +139,41 @@
             </Grid>
         </Border>
 
-        <!-- 2. Active Swarm File Transfers Strip -->
+        <!-- 2. Active Swarm File Transfers Strip (collapsible) -->
         <Border Grid.Row="2"
                 Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="12,8"
                 IsVisible="{Binding HasActiveTransfers}">
+            <Grid RowDefinitions="Auto,Auto">
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+                    <ToggleButton Grid.Column="0"
+                                  Classes="section-toggle"
+                                  Padding="6,4"
+                                  HorizontalAlignment="Left"
+                                  IsChecked="{Binding IsTransfersExpanded, Mode=TwoWay}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <common:NerdIcon GlyphType="ChevronDown" FontSize="10" />
+                            <TextBlock Text="{Binding TransfersSummaryText}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ToggleButton>
+                    <!-- Sibling of the ToggleButton — nesting would toggle collapse on click. -->
+                    <Button Grid.Column="1"
+                            Classes="icon compact"
+                            Command="{Binding DismissAllCompletedCommand}"
+                            IsVisible="{Binding HasDismissibleTransfers}"
+                            ToolTip.Tip="Dismiss finished transfers">
+                        <common:NerdIcon GlyphType="Broom" FontSize="12" />
+                    </Button>
+                </Grid>
+                <ScrollViewer Grid.Row="1"
+                              MaxHeight="220"
+                              VerticalScrollBarVisibility="Auto"
+                              IsVisible="{Binding IsTransfersExpanded}">
             <ItemsControl ItemsSource="{Binding Transfers}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:FileTransferItemViewModel">
@@ -168,7 +204,7 @@
                                             IsVisible="{Binding IsSeeding}">
                                         <TextBlock Text="🌱 Seeding" FontSize="10" Foreground="{DynamicResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" />
                                     </Border>
-                                    <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" IsVisible="{Binding ShowProgress}" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -179,36 +215,59 @@
                                             IsVisible="{Binding IsPendingConsent}"
                                             Command="{Binding AcceptCommand}" />
                                     <Button Content="Decline"
+                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsPendingConsent}"
                                             Command="{Binding CancelCommand}" />
                                     <Button Content="Stop Seeding"
+                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsSeeding}"
                                             Command="{Binding StopSeedingCommand}" />
-                                    <Button Content="Pause"
-                                            Padding="8,2"
-                                            FontSize="11"
-                                            IsVisible="{Binding IsInFlight}"
-                                            Command="{Binding PauseCommand}" />
-                                    <Button Content="Cancel"
-                                            Padding="8,2"
-                                            FontSize="11"
-                                            IsVisible="{Binding IsInFlight}"
-                                            Command="{Binding CancelCommand}" />
-                                    <Button Content="Resume"
-                                            Classes="accent"
-                                            Padding="8,2"
-                                            FontSize="11"
-                                            IsVisible="{Binding IsPaused}"
-                                            Command="{Binding ResumeCommand}" />
-                                    <Button Content="Cancel"
-                                            Padding="8,2"
-                                            FontSize="11"
-                                            IsVisible="{Binding IsPaused}"
-                                            Command="{Binding CancelCommand}" />
+                                    <Button IsVisible="{Binding IsInFlight}"
+                                            Classes="icon compact"
+                                            Command="{Binding PauseCommand}"
+                                            ToolTip.Tip="Pause">
+                                        <common:NerdIcon GlyphType="Pause" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding IsInFlight}"
+                                            Classes="icon compact destructive"
+                                            Command="{Binding CancelCommand}"
+                                            ToolTip.Tip="Cancel transfer">
+                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding IsPaused}"
+                                            Classes="icon compact"
+                                            Command="{Binding ResumeCommand}"
+                                            ToolTip.Tip="Resume">
+                                        <common:NerdIcon GlyphType="Play" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding IsPaused}"
+                                            Classes="icon compact destructive"
+                                            Command="{Binding CancelCommand}"
+                                            ToolTip.Tip="Cancel transfer">
+                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding HasCompletedLocalOutput}"
+                                            Classes="icon compact"
+                                            Command="{Binding OpenFolderCommand}"
+                                            ToolTip.Tip="Open folder">
+                                        <common:NerdIcon GlyphType="FolderOpen" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding HasCompletedLocalOutput}"
+                                            Classes="icon compact"
+                                            Command="{Binding RevealCommand}"
+                                            ToolTip.Tip="Show in file manager">
+                                        <common:NerdIcon GlyphType="Eye" FontSize="12" />
+                                    </Button>
+                                    <Button IsVisible="{Binding CanDismiss}"
+                                            Classes="icon compact destructive"
+                                            Command="{Binding DismissCommand}"
+                                            ToolTip.Tip="Dismiss">
+                                        <common:NerdIcon GlyphType="Close" FontSize="12" />
+                                    </Button>
                                 </StackPanel>
 
                                 <ProgressBar Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
@@ -217,7 +276,7 @@
                                              Height="4"
                                              CornerRadius="{StaticResource ControlCornerRadius}"
                                              Margin="0,6,0,4"
-                                             IsVisible="{Binding !IsPendingConsent}" />
+                                             IsVisible="{Binding ShowProgress}" />
 
                                 <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,2,0,0">
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
@@ -236,6 +295,8 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+                </ScrollViewer>
+            </Grid>
         </Border>
 
         <!-- 3. Transcript + empty-state overlay -->

@@ -68,6 +68,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<Percolator.PluginSdk.IBlobStorageService> _blobStorageMock = null!;
     private Mock<IDesktopSettingsRepository> _settingsRepositoryMock = null!;
     private Mock<IInspectorActionService> _inspectorActionsMock = null!;
+    private Mock<ILauncherService> _launcherServiceMock = null!;
+    private Mock<ITransferDismissalService> _transferDismissalServiceMock = null!;
     private Mock<IRelayedAttachmentUploadService> _relayedUploadMock = null!;
     private Mock<IEmojiCatalogService> _emojiCatalogMock = null!;
     private IServiceProvider _serviceProvider = null!;
@@ -135,6 +137,11 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _inspectorActionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((uint?)null);
+        _launcherServiceMock = new Mock<ILauncherService>();
+        _transferDismissalServiceMock = new Mock<ITransferDismissalService>();
+        _transferDismissalServiceMock
+            .Setup(d => d.GetDismissedAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<TransferSessionId>());
         _relayedUploadMock = new Mock<IRelayedAttachmentUploadService>();
         _emojiCatalogMock = new Mock<IEmojiCatalogService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
@@ -220,7 +227,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
     }
 
     // NOTE: outbound P2P SendFile now lives on ChatComposerViewModel (in-composer
@@ -355,6 +363,66 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         // Assert: CancelTransferAsync invoked
         _actionHandlerMock.Verify(a => a.CancelTransferAsync(activeSessionId, TransferTerminationReason.SenderCancelled, It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    [Test]
+    public async Task RefreshTransfers_DismissedSession_StaysHidden()
+    {
+        var dismissedId = TransferSessionId.New();
+        var model = BuildCompletedModel(dismissedId);
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { model });
+        _transferDismissalServiceMock.Setup(d => d.GetDismissedAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<TransferSessionId> { dismissedId });
+
+        using var vm = CreateViewModel();
+        await vm.RefreshTransfersAsync();
+
+        ((IReadOnlyList<FileTransferItemViewModel>)vm.Transfers).Should().BeEmpty();
+        vm.HasActiveTransfers.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task DismissTransfer_LastRow_ClearsStripState()
+    {
+        var sessionId = TransferSessionId.New();
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { BuildCompletedModel(sessionId) });
+
+        using var vm = CreateViewModel();
+        await vm.RefreshTransfersAsync();
+        vm.HasActiveTransfers.Should().BeTrue();
+
+        await vm.DismissTransferAsync(sessionId);
+
+        ((IReadOnlyList<FileTransferItemViewModel>)vm.Transfers).Should().BeEmpty();
+        vm.HasActiveTransfers.Should().BeFalse();
+        _transferDismissalServiceMock.Verify(
+            d => d.DismissAsync(sessionId, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private TransferSessionReadModel BuildCompletedModel(TransferSessionId sessionId) =>
+        new(
+            sessionId,
+            RootBundleName.Parse("done_bundle.tar"),
+            _myPersonaId,
+            new TransferTopology.IncomingStaged(_myPersonaId),
+            RootDirectoryPath.Parse(Path.GetTempPath()),
+            TotalBundleBytes.FromBytes(1000),
+            TotalBundleBytes.FromBytes(1000),
+            TotalBundleBytes.FromBytes(0),
+            SeedRatio.FromMultiplier(0),
+            SeedRatio.FromMultiplier(1.0),
+            CompletedChunkCount.FromInt(10),
+            ChunkCount.FromInt(10),
+            TransferBandwidth.FromBytesPerSecond(0),
+            TransferBandwidth.FromBytesPerSecond(0),
+            StreamCount.Default,
+            PeerCount.FromInt(1),
+            TransferSessionState.Completed,
+            TransferRole.Recipient,
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow,
+            _channelId);
 
     [Test]
     public async Task RequestIntroduction_DispatchesConsentCommand()

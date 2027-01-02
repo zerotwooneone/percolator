@@ -19,6 +19,7 @@ using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Reactions;
+using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
@@ -57,6 +58,8 @@ public sealed class ChatViewModelTests
     private Mock<IClipboardService> _clipboardServiceMock = null!;
     private Mock<IDesktopSettingsRepository> _settingsRepositoryMock = null!;
     private Mock<IInspectorActionService> _inspectorActionsMock = null!;
+    private Mock<ILauncherService> _launcherServiceMock = null!;
+    private Mock<ITransferDismissalService> _transferDismissalServiceMock = null!;
     private Mock<IRelayedAttachmentUploadService> _relayedUploadMock = null!;
     private Mock<IEmojiCatalogService> _emojiCatalogMock = null!;
     private IServiceProvider _serviceProvider = null!;
@@ -119,6 +122,11 @@ public sealed class ChatViewModelTests
         _inspectorActionsMock
             .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((uint?)null);
+        _launcherServiceMock = new Mock<ILauncherService>();
+        _transferDismissalServiceMock = new Mock<ITransferDismissalService>();
+        _transferDismissalServiceMock
+            .Setup(d => d.GetDismissedAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<TransferSessionId>());
         _relayedUploadMock = new Mock<IRelayedAttachmentUploadService>();
         _emojiCatalogMock = new Mock<IEmojiCatalogService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
@@ -195,7 +203,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
     }
 
     [Test]
@@ -229,7 +238,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("chatService");
 
         var act2 = () => new ChatViewModel(
@@ -260,7 +270,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("queryService");
 
         var act3 = () => new ChatViewModel(
@@ -291,7 +302,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferActionHandler");
 
         var act4 = () => new ChatViewModel(
@@ -322,7 +334,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferQueryService");
 
         var act5 = () => new ChatViewModel(
@@ -353,7 +366,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("dialogService");
 
         var act6 = () => new ChatViewModel(
@@ -384,7 +398,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("filePickerService");
 
         var act7 = () => new ChatViewModel(
@@ -415,7 +430,8 @@ public sealed class ChatViewModelTests
             _clipboardServiceMock.Object,
             _settingsRepositoryMock.Object,
             _inspectorActionsMock.Object,
-            _eventBus);
+            _launcherServiceMock.Object,
+            _transferDismissalServiceMock.Object,            _eventBus);
         act7.Should().Throw<ArgumentNullException>().WithParameterName("introductionQueryService");
     }
 

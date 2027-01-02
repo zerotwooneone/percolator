@@ -63,6 +63,7 @@ public sealed class DesktopContainerAndViewSmokeTests
         stage1Services.AddSingleton(Mock.Of<IPortReservationService>());
         stage1Services.AddSingleton(Mock.Of<IClipboardService>());
         stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.IToastService>());
+        stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.ILauncherService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
         stage1Services.AddSingleton(Mock.Of<IImageDownscalerService>());

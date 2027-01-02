@@ -85,6 +85,7 @@ public sealed class DesktopSimulatorParityFlowTests
         stage1Services.AddSingleton<IPortReservationService>(_ports);
         stage1Services.AddSingleton(Mock.Of<IClipboardService>());
         stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.IToastService>());
+        stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.ILauncherService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
         stage1Services.AddSingleton<IImageDownscalerService>(new ImageDownscalerService());
