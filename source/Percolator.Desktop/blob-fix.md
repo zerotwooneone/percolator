@@ -13,12 +13,11 @@ during review.
 References: `Style.spec.md` ([STYLE-002], [STYLE-004], [STYLE-005],
 [STYLE-007], [STYLE-008]), [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
 
-**Status: tickets complete; remediation pending.** All six tickets landed
-on `blob-fix` (commits `c7d712e0`, `4d81125a`, `33f7647e`, `2cd02adc`,
-`c14153ab`, `0eee5e30`); Desktop tests green on both TFMs, Apps.Chat
-274/274. Post-implementation review surfaced fixes R1–R7 — see
-"Remaining work — consolidated, implementation-ready" below. Outstanding:
-manual Light/Dark visual pass on the restyled cards (selector misses no-op
+**Status: complete.** All six tickets landed on `blob-fix` (commits
+`c7d712e0`, `4d81125a`, `33f7647e`, `2cd02adc`, `c14153ab`, `0eee5e30`);
+remediation R1–R7 landed (`a6612c63`, `a6665879`, `279a48b9`, `5414e17f`);
+Desktop tests 649/649 net11.0, Apps.Chat green. Outstanding: manual
+Light/Dark visual pass on the restyled cards (selector misses no-op
 silently, so hover/press needs eyes).
 
 ---
