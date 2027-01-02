@@ -259,28 +259,25 @@
                                 VerticalAlignment="Top">
                             <StackPanel Orientation="Horizontal" Spacing="2">
                                 <Button Name="PART_QuickReact"
-                                        Classes="plain"
-                                        Padding="6,4"
+                                        Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="React with emoji…">
-                                    <TextBlock Text="😊" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
+                                    <common:NerdIcon GlyphType="EmoticonOutline" FontSize="14" />
                                 </Button>
-                                <Button Classes="plain"
-                                        Padding="6,4"
+                                <Button Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="Reply"
                                         Command="{Binding ReplyCommand}">
-                                    <TextBlock Text="↩" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
+                                    <common:NerdIcon GlyphType="Reply" FontSize="14" />
                                 </Button>
                                 <Button Name="PART_MoreActions"
-                                        Classes="plain"
-                                        Padding="6,4"
+                                        Classes="icon compact"
                                         Focusable="False"
                                         ToolTip.Tip="More actions">
-                                    <TextBlock Text="⋯" FontSize="12" />
+                                    <common:NerdIcon GlyphType="DotsHorizontal" FontSize="14" />
                                     <Button.Flyout>
                                         <MenuFlyout x:DataType="vm:ChatMessageViewModel">
-                                            <MenuItem Header="React 👍" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
+                                            <MenuItem Header="React" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
                                             <MenuItem Header="Edit" Command="{Binding EditCommand}" />
                                             <MenuItem Header="Copy" Command="{Binding CopyCommand}" />
                                             <Separator />

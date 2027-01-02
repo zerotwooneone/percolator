@@ -14,10 +14,9 @@
     <UserControl.DataTemplates>
         <!-- Relay tile — resolved automatically at root rail level and inside folder member lists -->
         <DataTemplate x:DataType="m:RelayChannelModel">
-            <Button Classes="shell-icon"
+            <Button Classes="icon rail"
                     HorizontalAlignment="Center"
                     Margin="0,4"
-                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="{Binding ToolTipText}"
                     Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).SelectRelayCommand}"
                     CommandParameter="{Binding RelayIdentityId}"
@@ -98,10 +97,9 @@
                         behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).DropRailItemCommand}">
 
                 <!-- Folder header: expand toggle + context menu (inline rename swaps to a TextBox) -->
-                <Button Classes="shell-icon"
+                <Button Classes="icon rail"
                         HorizontalAlignment="Center"
                         Margin="0,4"
-                        MinWidth="44" MinHeight="44"
                         ToolTip.Tip="{Binding Name}"
                         IsVisible="{Binding !IsRenaming}"
                         Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).ToggleFolderExpandedCommand}"
@@ -197,10 +195,9 @@
 
             <!-- Row 2: Add Connection (+) button -->
             <Button Grid.Row="2"
-                    Classes="shell-icon"
+                    Classes="icon rail"
                     HorizontalAlignment="Center"
                     Margin="0,4"
-                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="Add Connection"
                     Command="{Binding OpenAddConnectionCommand}">
                 <ui:FASymbolIcon Symbol="AddFriend" FontSize="20" />
@@ -208,10 +205,9 @@
 
             <!-- Row 3: Pending Requests button with pull-based silent indicator light -->
             <Button Grid.Row="3"
-                    Classes="shell-icon"
+                    Classes="icon rail"
                     HorizontalAlignment="Center"
                     Margin="0,4"
-                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="Pending Requests"
                     Command="{Binding OpenPendingRequestsCommand}">
                 <Grid Width="40" Height="40">

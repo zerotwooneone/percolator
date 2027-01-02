@@ -19,10 +19,11 @@
                     <TextBlock Grid.Column="0" Text="{Binding InspectorTitle}"
                                Theme="{StaticResource SubtitleTextBlockStyle}"
                                VerticalAlignment="Center" />
-                    <Button Grid.Column="1" Classes="shell-icon"
-                            Content="✕"
+                    <Button Grid.Column="1" Classes="icon"
                             Command="{Binding CloseCommand}"
-                            ToolTip.Tip="Close info panel" />
+                            ToolTip.Tip="Close info panel">
+                        <controls:NerdIcon GlyphType="Close" FontSize="14" />
+                    </Button>
                 </Grid>
             </Border>
 
@@ -79,10 +80,11 @@
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Grid.Column="0" Text="Safety number"
                                                Theme="{StaticResource BodyStrongTextBlockStyle}" />
-                                    <Button Grid.Column="1" Classes="shell-icon"
-                                            Content="⌄"
+                                    <Button Grid.Column="1" Classes="icon"
                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).ToggleSafetyNumberCommand}"
-                                            ToolTip.Tip="Show/hide safety number" />
+                                            ToolTip.Tip="Show/hide safety number">
+                                        <controls:NerdIcon GlyphType="ChevronDown" FontSize="14" />
+                                    </Button>
                                 </Grid>
 
                                 <!-- Amber warning when rotation needs review -->
@@ -319,28 +321,31 @@
                                                 </StackPanel>
                                             </Button>
                                             <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                                <Button Classes="shell-icon"
-                                                        Content="↑"
+                                                <Button Classes="icon compact"
                                                         ToolTip.Tip="Make admin"
                                                         Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).PromoteMemberCommand}"
                                                         CommandParameter="{Binding}"
-                                                        IsVisible="{Binding CanPromote}" />
+                                                        IsVisible="{Binding CanPromote}">
+                                                    <controls:NerdIcon GlyphType="ArrowUp" FontSize="12" />
+                                                </Button>
                                                 <!-- Wrapper keeps the reason tooltip reachable while the button is disabled. -->
                                                 <Border ToolTip.Tip="{Binding DemoteDisabledReason, TargetNullValue='Revoke admin', FallbackValue='Revoke admin'}"
                                                         IsVisible="{Binding CanDemote}">
-                                                    <Button Classes="shell-icon"
-                                                            Content="↓"
+                                                    <Button Classes="icon compact"
                                                             Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).DemoteMemberCommand}"
                                                             CommandParameter="{Binding}"
-                                                            IsEnabled="{Binding IsDemoteEnabled}" />
+                                                            IsEnabled="{Binding IsDemoteEnabled}">
+                                                        <controls:NerdIcon GlyphType="ArrowDown" FontSize="12" />
+                                                    </Button>
                                                 </Border>
                                             </StackPanel>
-                                            <Button Grid.Column="3" Classes="shell-icon"
-                                                    Content="✕"
+                                            <Button Grid.Column="3" Classes="icon compact destructive"
                                                     ToolTip.Tip="Remove member"
                                                     Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).EvictMemberCommand}"
                                                     CommandParameter="{Binding}"
-                                                    IsVisible="{Binding CanEvict}" />
+                                                    IsVisible="{Binding CanEvict}">
+                                                <controls:NerdIcon GlyphType="Close" FontSize="12" />
+                                            </Button>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>

@@ -25,7 +25,7 @@
             </StackPanel>
 
             <Button Grid.Column="1"
-                    Classes="shell-icon"
+                    Classes="icon"
                     Command="{Binding LoadRequestsCommand}"
                     ToolTip.Tip="Refresh pending requests"
                     VerticalAlignment="Top">

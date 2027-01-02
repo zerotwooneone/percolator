@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Startup.ViewModels"
              xmlns:models="using:Percolator.Desktop.Features.Startup.Models"
+             xmlns:common="using:Percolator.Desktop.Common.Controls"
              xmlns:converters="using:Percolator.Desktop.Common.Converters"
              xmlns:sys="using:System"
              x:Class="Percolator.Desktop.Features.Startup.Views.IdentityGateView"
@@ -31,10 +32,12 @@
                            TextWrapping="Wrap"
                            VerticalAlignment="Center" />
                 <Button Grid.Column="1"
-                        Classes="pill-edit"
-                        Content="✕"
+                        Classes="icon compact"
                         Command="{Binding DismissBannerCommand}"
-                        VerticalAlignment="Center" />
+                        ToolTip.Tip="Dismiss"
+                        VerticalAlignment="Center">
+                    <common:NerdIcon GlyphType="Close" FontSize="12" />
+                </Button>
             </Grid>
         </Border>
 
@@ -191,12 +194,13 @@
                                                            TextTrimming="CharacterEllipsis"
                                                            VerticalAlignment="Center" />
                                                 <Button Grid.Column="2"
-                                                        Classes="pill-edit"
-                                                        Content="⚙"
+                                                        Classes="icon compact"
                                                         VerticalAlignment="Center"
                                                         ToolTip.Tip="Manage exchange"
                                                         Command="{Binding $parent[UserControl].((vm:IdentityGateViewModel)DataContext).ManageExchangeCommand}"
-                                                        CommandParameter="{Binding}" />
+                                                        CommandParameter="{Binding}">
+                                                    <common:NerdIcon GlyphType="Cog" FontSize="14" />
+                                                </Button>
                                             </Grid>
 
                                             <!-- Linkage strip: stacked persona avatar chips, +N overflow. -->

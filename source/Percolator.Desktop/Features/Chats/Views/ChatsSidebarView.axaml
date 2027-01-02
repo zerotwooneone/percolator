@@ -56,24 +56,21 @@
                     BorderThickness="0,0,0,1">
                 <Grid ColumnDefinitions="*,Auto" Margin="8,4">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
-                        <ToggleButton Classes="subtle"
-                                      Padding="6,2"
+                        <ToggleButton Classes="icon compact"
                                       ToolTip.Tip="All conversations"
                                       IsChecked="{Binding IsFilterAll, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
                                       CommandParameter="{x:Static m:ConversationListFilter.All}">
                             <controls:NerdIcon GlyphType="FormatListBulleted" FontSize="12" />
                         </ToggleButton>
-                        <ToggleButton Classes="subtle"
-                                      Padding="6,2"
+                        <ToggleButton Classes="icon compact"
                                       ToolTip.Tip="Direct messages only"
                                       IsChecked="{Binding IsFilterDirect, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
                                       CommandParameter="{x:Static m:ConversationListFilter.Direct}">
                             <controls:NerdIcon GlyphType="Account" FontSize="12" />
                         </ToggleButton>
-                        <ToggleButton Classes="subtle"
-                                      Padding="6,2"
+                        <ToggleButton Classes="icon compact"
                                       ToolTip.Tip="Groups only"
                                       IsChecked="{Binding IsFilterGroups, Mode=OneWay}"
                                       Command="{Binding SetFilterCommand}"
@@ -82,14 +79,12 @@
                         </ToggleButton>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
-                        <Button Classes="subtle"
-                                Padding="6,2"
+                        <Button Classes="icon compact"
                                 ToolTip.Tip="Add connection"
                                 Command="{Binding OpenConnectOnRelayCommand}">
                             <ui:FASymbolIcon Symbol="Add" FontSize="12" />
                         </Button>
-                        <Button Classes="subtle"
-                                Padding="6,2"
+                        <Button Classes="icon compact"
                                 ToolTip.Tip="Create group"
                                 Command="{Binding OpenCreateGroupOnRelayCommand}">
                             <controls:NerdIcon GlyphType="AccountGroup" FontSize="12" />

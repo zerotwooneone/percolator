@@ -13,15 +13,6 @@
          introduce | inspector toggle) + intro banner + transfers strip + F2
          transcript surface + F3 composer. Message chrome lives in the bubble
          control/theme; scroll mechanics live in ChatTranscriptView code-behind. -->
-    <UserControl.Styles>
-        <Style Selector="Button.header-inspector-toggle">
-            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
-        </Style>
-        <Style Selector="Button.header-inspector-toggle.active">
-            <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-        </Style>
-    </UserControl.Styles>
-
     <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
         <!-- 0. Unified conversation header (B2). Sidebar collapse is driven by
@@ -102,9 +93,8 @@
                     </Button>
 
                     <!-- Inspector drawer toggle (active state bound) -->
-                    <Button Classes="header-inspector-toggle plain"
+                    <Button Classes="icon"
                             Classes.active="{Binding IsInspectorOpen}"
-                            Padding="8,6"
                             Command="{Binding ToggleInspectorCommand}"
                             ToolTip.Tip="Toggle info panel">
                         <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />

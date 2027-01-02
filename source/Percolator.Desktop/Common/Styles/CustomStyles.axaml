@@ -136,17 +136,72 @@
         <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColor}" />
     </Style>
 
-    <!-- Flat icon-only shell chrome button for sidebars and headers. -->
-    <Style Selector="Button.shell-icon">
+    <!-- Canonical icon-only button: fixed hit-target via MinWidth/MinHeight,
+         Padding=0 so glyph children can't inflate it, border chrome cleared.
+         Modifiers: .compact (24px), .rail (44px left-rail), .active (accent
+         foreground), .destructive (critical foreground — named to avoid
+         colliding with Button.danger's solid fill). -->
+    <Style Selector="Button.icon">
         <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="32" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
-        <Setter Property="Padding" Value="8" />
         <Style Selector="^:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
         </Style>
         <Style Selector="^:pressed /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
         </Style>
+    </Style>
+    <Style Selector="Button.icon.compact">
+        <Setter Property="MinWidth" Value="24" />
+        <Setter Property="MinHeight" Value="24" />
+    </Style>
+    <Style Selector="Button.icon.rail">
+        <Setter Property="MinWidth" Value="44" />
+        <Setter Property="MinHeight" Value="44" />
+    </Style>
+    <Style Selector="Button.icon.active">
+        <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+    </Style>
+    <Style Selector="Button.icon.destructive">
+        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+    </Style>
+
+    <!-- Icon-only toggle companion to Button.icon: shares the hit-target and
+         subtle hover/pressed grammar; :checked paints the same subtle fill
+         (Fluent's accent pill suppressed to match section-toggle). -->
+    <Style Selector="ToggleButton.icon">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="32" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+        <Style Selector="^:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^:checked /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^:checked:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+    </Style>
+    <Style Selector="ToggleButton.icon.compact">
+        <Setter Property="MinWidth" Value="24" />
+        <Setter Property="MinHeight" Value="24" />
     </Style>
 
     <!-- Left Rail persona avatar: chromeless circular button with a subtle hover ring ([UIR-02]). -->
@@ -214,13 +269,5 @@
         </Style>
     </Style>
 
-    <!-- Flat inline button next to the port pill (opens the editor flyout). -->
-    <Style Selector="Button.pill-edit">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Padding" Value="2,0" />
-        <Style Selector="^:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
-        </Style>
-    </Style>
 
 </Styles>
