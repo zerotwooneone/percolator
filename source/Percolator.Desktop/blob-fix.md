@@ -21,6 +21,57 @@ silently, so hover/press needs eyes).
 
 ---
 
+## Code review — net diff `d2207de2..HEAD` (Closer Look shortlist)
+
+Pre-audit clean (no sleeps, service-locator, bare catches, unbounded
+streams). Two candidates survived adversarial verification:
+
+- [high] `source/Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs:1430` —
+  TOCTOU on the consent gate (correctness|security,
+  [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK] / SYS-UNTRUSTED-ENDPOINT-CONSENT).
+  `attachment.IsCachedLocally` is resolved once at merge; the blob can be
+  evicted before the click (`DisappearingMessageEvictionWorker` 30s sweep,
+  tombstone handling, `DeleteLocalCacheAsync`), and
+  `BlobStorageService.DownloadBlobAsync` (BlobStorageService.cs:228-242)
+  silently dials `RelayEndpointUri` on a cache miss — so a stale flag skips
+  consent and discloses the IP to an unlinked relay. Window is bounded by
+  merge/tick cadence (~30s worker-vs-tick skew, longer on stale cards).
+  Check: must the consent gate re-probe cache state at click time (or move
+  into the fetch path) rather than trusting the merge-time flag?
+  Trigger: click a "Save"-labeled card whose blob was evicted after the last
+  merge → `DownloadBlobAsync` cache-miss → unlinked relay dial, no prompt.
+- [spec-gap] `source/Percolator.Desktop.Tests/Features/Chats/ChatViewModelFileTransferAndIntroTests.cs:491-590` —
+  new `Verify(Times.Once/Never)` calls contradict [VM-010]/[VM-011]
+  ("MUST NOT assert internal mock call counts"; §2.3 orders their deletion).
+  The `Times.Never` consent/network assertions have no observable-state
+  equivalent — arguably a spec rigidity gap: either replace with in-memory
+  fakes exposing state (`fakeDialog.ShownRequests`), or amend the spec to
+  permit boundary-gate absence assertions. (168 pre-existing `Verify` calls
+  exist repo-wide; precedent is not an exemption.)
+  Check: does the spec need a boundary-gate carve-out, or should these be
+  rewritten against fakes?
+
+**Disproven (checked and rejected):**
+- `SuggestSaveFileName` `BlobId.HexDigest` null — `MediaAttachmentDto` requires
+  a supplied `BlobId`; no production constructor yields `default`.
+- `_pendingMerge` read-modify-write — `OnMessagesLoaded` only fires on the UI
+  context; backward-page merges upsert under `_lock`, so interleaving is benign.
+- `FASymbolIcon` on the action pill — inherits `TextElement.Foreground`
+  (ForegroundProperty is TextElement's AddOwner), so pill fg styles apply.
+- Dual cmap parsers (`find-nerd-glyph.ps1` vs test) — deliberately redundant;
+  each is independently validated against the font.
+- Merge-chain exception swallow — faulted antecedent can't wedge the chain;
+  matches pre-existing fire-and-forget merge behavior.
+
+**Fix-Order Summary:**
+- Tier 1: the consent TOCTOU — re-probe `IsCachedLocally` at click time or
+  gate inside the fetch path before dialing.
+- Tier 3: the VM-010 spec-gap — decide fake-based asserts vs. spec amendment.
+- Human decision needed: whether `Times.Never` boundary assertions merit a
+  spec carve-out for security gates.
+
+---
+
 ## Follow-on improvements (candidate tickets — ordered by impact)
 
 Ranked highest-impact / closest-to-Signal-parity first. Groom into the plan
