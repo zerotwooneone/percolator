@@ -2,8 +2,10 @@ namespace Percolator.Desktop.Tests.Common.Converters;
 
 using System;
 using System.Globalization;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Data.Converters;
+using Avalonia.Headless;
 using Avalonia.Media;
 using Avalonia.Styling;
 using FluentAssertions;
@@ -64,42 +66,73 @@ public sealed class DeliveryStatusConvertersTests
             .Should().Be(expected);
     }
 
+    // Shared per-assembly session (single dispatcher thread) — see HeadlessTestAppBuilder.
+    // DeliveryStatusToBrushConverter.Convert reads Application.Current.ActualThemeVariant
+    // and TryFindResource — the Application is bound to the session's UI thread, so these
+    // must run inside a dispatch or VerifyAccess throws.
+    private static HeadlessUnitTestSession Session => HeadlessUnitTestSession
+        .GetOrStartForAssembly(typeof(HeadlessTestAppBuilder).Assembly);
+
     [Test]
-    public void BrushConverter_ReturnsBrushForEveryStatus()
+    public async Task BrushConverter_ReturnsBrushForEveryStatus()
     {
-        var converter = DeliveryStatusToBrushConverter.Instance;
-        foreach (MessageDeliveryStatus status in Enum.GetValues<MessageDeliveryStatus>())
+        await Session.Dispatch(() =>
         {
-            converter.Convert(status, typeof(IBrush), null, CultureInfo.InvariantCulture)
-                .Should().BeAssignableTo<IBrush>($"status {status} must resolve to a brush");
-        }
+            var converter = DeliveryStatusToBrushConverter.Instance;
+            foreach (MessageDeliveryStatus status in Enum.GetValues<MessageDeliveryStatus>())
+            {
+                converter.Convert(status, typeof(IBrush), null, CultureInfo.InvariantCulture)
+                    .Should().BeAssignableTo<IBrush>($"status {status} must resolve to a brush");
+            }
+        }, CancellationToken.None);
     }
 
     [Test]
-    public void BrushConverter_Read_DiffersFromDelivered()
+    public async Task BrushConverter_Read_DiffersFromDelivered()
     {
-        var converter = DeliveryStatusToBrushConverter.Instance;
-        var read = converter.Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture)
-            .Should().BeAssignableTo<ISolidColorBrush>().Subject;
-        var delivered = converter.Convert(MessageDeliveryStatus.Delivered, typeof(IBrush), null, CultureInfo.InvariantCulture)
-            .Should().BeAssignableTo<ISolidColorBrush>().Subject;
+        await Session.Dispatch(() =>
+        {
+            // ActualThemeVariant is shared mutable state mutated by other fixtures
+            // (AvaloniaThemeServiceTests sets HighContrast, where the TextOnAccent palette
+            // legitimately collapses to flat black) — pin Dark, the app's default theme,
+            // so the distinctness contract is checked deterministically.
+            var app = Avalonia.Application.Current!;
+            var previous = app.RequestedThemeVariant;
+            try
+            {
+                app.RequestedThemeVariant = ThemeVariant.Dark;
 
-        (read.Color, read.Opacity).Should().NotBe((delivered.Color, delivered.Opacity),
-            "Read and Delivered receipts must be visually distinct on the accent bubble");
+                var converter = DeliveryStatusToBrushConverter.Instance;
+                var read = converter.Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture)
+                    .Should().BeAssignableTo<ISolidColorBrush>().Subject;
+                var delivered = converter.Convert(MessageDeliveryStatus.Delivered, typeof(IBrush), null, CultureInfo.InvariantCulture)
+                    .Should().BeAssignableTo<ISolidColorBrush>().Subject;
+
+                (read.Color, read.Opacity).Should().NotBe((delivered.Color, delivered.Opacity),
+                    "Read and Delivered receipts must be visually distinct on the accent bubble");
+            }
+            finally
+            {
+                app.RequestedThemeVariant = previous;
+            }
+        }, CancellationToken.None);
     }
 
     [Test]
-    public void BrushConverter_MultiBinding_UsesStatusInput()
+    public async Task BrushConverter_MultiBinding_UsesStatusInput()
     {
-        var converter = (IMultiValueConverter)DeliveryStatusToBrushConverter.Instance;
-        var viaMulti = converter.Convert(
-            new object?[] { MessageDeliveryStatus.Read, ThemeVariant.Dark },
-            typeof(IBrush), null, CultureInfo.InvariantCulture);
-        var viaSingle = DeliveryStatusToBrushConverter.Instance
-            .Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture);
+        await Session.Dispatch(() =>
+        {
+            var converter = (IMultiValueConverter)DeliveryStatusToBrushConverter.Instance;
+            var viaMulti = converter.Convert(
+                new object?[] { MessageDeliveryStatus.Read, ThemeVariant.Dark },
+                typeof(IBrush), null, CultureInfo.InvariantCulture);
+            var viaSingle = DeliveryStatusToBrushConverter.Instance
+                .Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture);
 
-        viaMulti.Should().BeAssignableTo<IBrush>().And.BeSameAs(viaSingle,
-            "the multi-value path must resolve from the status input (values[0]) and ignore the theme trigger");
+            viaMulti.Should().BeAssignableTo<IBrush>().And.BeSameAs(viaSingle,
+                "the multi-value path must resolve from the status input (values[0]) and ignore the theme trigger");
+        }, CancellationToken.None);
     }
 
     [Test]

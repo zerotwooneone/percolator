@@ -314,34 +314,31 @@ public sealed class ChatTranscriptScrollEngineTests
     // ----- view construction smoke (validates compiled XAML + selector wiring) -----
 
     [Test]
-    public void ChatTranscriptView_Constructs_WithCompiledXaml()
+    public async Task ChatTranscriptView_Constructs_WithCompiledXaml()
     {
-        var view = new ChatTranscriptView();
-
-        view.ItemsSource = new IChatTranscriptItem[]
+        // Must run on the session's UI thread: compiling the view materializes shared
+        // theme/style resources, and AvaloniaObjects built on the runner thread bind to
+        // that thread's dispatcher — they'd fail VerifyAccess when the session later
+        // renders them.
+        var session = HeadlessUnitTestSession.GetOrStartForAssembly(
+            typeof(HeadlessTestAppBuilder).Assembly);
+        await session.Dispatch(() =>
         {
-            new TranscriptLoadMoreHeaderRow(IsLoading: false, HasOlderMessages: true),
-            new TranscriptDateSeparatorRow(DateTimeOffset.Now),
-            new TranscriptUnreadDividerRow(UnreadCount: 3),
-        };
+            var view = new ChatTranscriptView();
 
-        view.ItemsSource.Should().NotBeNull();
-        view.IsPinnedToBottom.Should().BeTrue("a fresh transcript starts pinned to the tail");
+            view.ItemsSource = new IChatTranscriptItem[]
+            {
+                new TranscriptLoadMoreHeaderRow(IsLoading: false, HasOlderMessages: true),
+                new TranscriptDateSeparatorRow(DateTimeOffset.Now),
+                new TranscriptUnreadDividerRow(UnreadCount: 3),
+            };
+
+            view.ItemsSource.Should().NotBeNull();
+            view.IsPinnedToBottom.Should().BeTrue("a fresh transcript starts pinned to the tail");
+        }, CancellationToken.None);
     }
 
     // ----- mixed-row realization (RecyclingElementFactory per-type pools) -----
-
-    /// <summary>
-    /// Entry point for <see cref="HeadlessUnitTestSession.StartNew"/>: a windowing-capable
-    /// headless session is required to realize ItemsRepeater rows (the assembly-level
-    /// <c>SetupWithoutStarting</c> bootstrap registers no IWindowingPlatform).
-    /// </summary>
-    private sealed class TestAppBuilder
-    {
-        public static AppBuilder BuildAvaloniaApp() =>
-            AppBuilder.Configure<App>()
-                .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
-    }
 
     private static ChatMessageViewModel NewMessageVm(
         bool isOutgoing,
@@ -373,7 +370,7 @@ public sealed class ChatTranscriptScrollEngineTests
             InlineBytes: null));
 
     [Test]
-    public void ChatTranscriptView_MixedRows_RealizePerType_AndBubbleKeepsVmDataContext()
+    public async Task ChatTranscriptView_MixedRows_RealizePerType_AndBubbleKeepsVmDataContext()
     {
         var incoming = NewMessageVm(isOutgoing: false);
         var outgoing = NewMessageVm(isOutgoing: true);
@@ -385,8 +382,13 @@ public sealed class ChatTranscriptScrollEngineTests
                 PayloadId.New(), PublicIdentityId.New(), "Bob", "earlier text"),
             attachments: new[] { NewAttachment() });
 
-        using var session = HeadlessUnitTestSession.StartNew(typeof(TestAppBuilder));
-        session.Dispatch(() =>
+        // Shared per-assembly session (single dispatcher thread) — see
+        // HeadlessTestAppBuilder. Not disposed here: other fixtures reuse it.
+        var session = HeadlessUnitTestSession.GetOrStartForAssembly(
+            typeof(HeadlessTestAppBuilder).Assembly);
+        // Dispatch returns a Task that carries dispatcher-thread exceptions — awaiting it
+        // is what makes the assertions (and theme-build failures) observable.
+        await session.Dispatch(() =>
         {
             var view = new ChatTranscriptView
             {
