@@ -57,6 +57,10 @@ public sealed class AttachmentFileNamesTests
     [TestCase("text/plain", ".txt")]
     [TestCase("application/octet-stream", ".bin")]
     [TestCase(null, ".bin")]
+    [TestCase("IMAGE/PNG", ".png")]
+    [TestCase("Image/JPEG", ".jpg")]
+    [TestCase("text/plain; charset=utf-8", ".txt")]
+    [TestCase("application/pdf; name=x", ".pdf")]
     public void ExtensionFor_MapsMimeTypesDeterministically(string? contentType, string expected)
     {
         AttachmentFileNames.ExtensionFor(contentType).Should().Be(expected);
@@ -70,6 +74,8 @@ public sealed class AttachmentFileNamesTests
     [TestCase("application/zip", "Archive (ZIP)")]
     [TestCase("image/heic", "Image")]
     [TestCase("application/octet-stream", "File")]
+    [TestCase("IMAGE/PNG", "Image (PNG)")]
+    [TestCase("application/pdf; name=x", "Document (PDF)")]
     public void TypeLabel_ProducesTypeBasedLabels(string? contentType, string expected)
     {
         AttachmentFileNames.TypeLabel(contentType).Should().Be(expected);
@@ -95,6 +101,17 @@ public sealed class AttachmentFileNamesTests
     {
         AttachmentFileNames.SuggestSaveFileName(Attachment("CON.txt", "text/plain"), StampUtc)
             .Should().StartWith("percolator-").And.EndWith(".txt");
+    }
+
+    [Test]
+    public void SuggestSaveFileName_DefaultBlobId_GeneratesNameWithoutHexSuffix()
+    {
+        var attachment = new MediaAttachmentDto(default, null, "image/png", 12_345,
+            Width: null, Height: null, Waveform: null, InlineBytes: null,
+            OutOfBandReference: null);
+
+        AttachmentFileNames.SuggestSaveFileName(attachment, StampUtc)
+            .Should().Be($"percolator-{StampUtc.ToLocalTime():yyyy-MM-dd-HHmmss}.png");
     }
 
     [Test]

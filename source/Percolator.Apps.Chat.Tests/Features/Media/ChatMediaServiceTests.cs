@@ -40,6 +40,13 @@ public class ChatMediaServiceTests
     [TestCase("COM7", "application/octet-stream", null)]
     [TestCase("LPT2.docx", "application/pdf", null)]
     [TestCase("evi\x07l.exe", "application/octet-stream", null)]
+    [TestCase("evi<l.exe", "application/octet-stream", null)]
+    [TestCase("evi>l.exe", "application/octet-stream", null)]
+    [TestCase("evi:l.exe", "application/octet-stream", null)]
+    [TestCase("evi|l.exe", "application/octet-stream", null)]
+    [TestCase("evi?l.exe", "application/octet-stream", null)]
+    [TestCase("evi*l.exe", "application/octet-stream", null)]
+    [TestCase("evi\"l.exe", "application/octet-stream", null)]
     [TestCase("readme.txt ", "text/plain", "readme.txt")]
     [TestCase("report.pdf.", "application/pdf", "report.pdf")]
     public void SanitizeFileName_StripsMediaFilenamesAndSanitizesDocuments(string? inputFileName, string contentType, string? expectedFileName)
