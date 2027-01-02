@@ -12,7 +12,7 @@
     <UserControl.Styles>
         <!-- Collapsed strip header: chevron points right; expanded = down. -->
         <Style Selector="ToggleButton.section-toggle:not(:checked) common|NerdIcon">
-            <Setter Property="RenderTransform" Value="rotate(-90)" />
+            <Setter Property="RenderTransform" Value="rotate(-90deg)" />
             <Setter Property="RenderTransformOrigin" Value="50% 50%" />
         </Style>
     </UserControl.Styles>
