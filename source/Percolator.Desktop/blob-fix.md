@@ -86,8 +86,7 @@ streams). Two candidates survived adversarial verification:
 - Tier 2: the `BlobId.HexDigest` null guard (one line).
 - Tier 3: the VM-010 spec-gap — rewrite the four new tests on in-memory
   fakes; no spec amendment.
-- Human decision needed: whether to take the PluginSdk `AllowNetwork`
-  change for the airtight consent fix, or stay with the two-layer re-probe.
+- Decision made: two-layer re-probe only (no `PluginSdk` change); see R1.
 
 ---
 
@@ -216,9 +215,11 @@ var consentGranted = false;
 
 if (isUnlinkedRelay)
 {
-    var cachedNow = attachment.IsCachedLocally &&
-        await OffUiThread.RunCpuAsync(() => _blobStorage.IsCachedLocally(attachment.Attachment.BlobId))
-            .ConfigureAwait(true);
+    // Always re-probe (cheap local check) — the merge-time flag can be stale in
+    // either direction (evicted since merge, or newly cached by another message).
+    var cachedNow = await OffUiThread.RunCpuAsync(
+            () => _blobStorage.IsCachedLocally(blob!.Id))
+        .ConfigureAwait(true);
     if (!cachedNow)
     {
         consentGranted = await ShowRelayConsentAsync(attachment, blob!.RelayEndpointUri!).ConfigureAwait(true);
@@ -279,6 +280,8 @@ try
 
 The `extension` lines shown above ARE this fix (prefer `Path.GetExtension(attachment.SuggestedFileName)`; `ExtensionFor` is only the no-extension fallback). No separate edit.
 
+Test: in `ChatViewModelFileTransferAndIntroTests` — document attachment `ContentType="text/csv"`, `FileName="q4-report.csv"` (mime unmapped in `ExtensionFor`) → click → `fakePicker.LastSave!.Extension.Should().Be(".csv")` and `.Label.Should().Be("File")`.
+
 ### R3. MIME normalization — `AttachmentFileNames.cs`
 
 Add (before `ExtensionFor`, ~L22):
@@ -295,6 +298,8 @@ private static string? NormalizeMime(string? contentType)
 
 Then `ExtensionFor(string? contentType) => NormalizeMime(contentType) switch { ... }` and `TypeLabel(string? contentType) => NormalizeMime(contentType) switch { ... }` (switch expressions unchanged; `null` still falls through to `.bin`/`"File"`). `SanitizedFileName` needs no change — `ChatMediaService.SanitizeMediaFileName` already prefix-matches case-insensitively and `;` params can't break `StartsWith`.
 
+Tests in `AttachmentFileNamesTests`: `ExtensionFor("IMAGE/PNG").Should().Be(".png")`; `ExtensionFor("text/plain; charset=utf-8").Should().Be(".txt")`; `TypeLabel("IMAGE/PNG").Should().Be("Image")`; `TypeLabel("application/pdf; name=x").Should().Be("Document")`.
+
 ### R4. `BlobId.HexDigest` null guard — `AttachmentFileNames.SuggestSaveFileName`
 
 Replace `var prefix = attachment.BlobId.HexDigest.Length > 6 ? attachment.BlobId.HexDigest[..6] : attachment.BlobId.HexDigest;` with:
@@ -306,6 +311,8 @@ return $"percolator-{stamp}{suffix}{ExtensionFor(attachment.ContentType)}";
 ```
 
 (`default(BlobId).HexDigest` is null → `hex.Length` NREs; reachable via malformed deserialization/test fixtures.)
+
+Test in `AttachmentFileNamesTests`: `SuggestSaveFileName` on an attachment with `BlobId = default` → returns `"percolator-{stamp}.bin"`-shaped name without throwing (assert no NRE + `Should().StartWith("percolator-")` + `EndWith` mapped ext).
 
 ### R5. Cross-platform invalid chars — `ChatMediaService.cs` ~L23
 
@@ -319,21 +326,28 @@ private static readonly char[] InvalidFileNameChars =
 
 `ContainsControlChar` already covers `\0`–`\x1F`; no other changes.
 
+Tests in `ChatMediaServiceTests`: extend the hostile-name case with `"evi<l.exe"`, `"evi|l.exe"`, `"evi?l.exe"`, `"evi*l.exe"`, `"evi\"l.exe"` → all `Should().BeNull()`.
+
 ### R6. `ChatMessageBubble.axaml` — outgoing-card contrast + pressed-state + token
 
-Decision taken (rejects the reviewer's neutral-card suggestion): outgoing cards use the **accent-family ramp** — `AccentFillColorSecondaryBrush` base, `AccentFillColorTertiaryBrush` hover, `AccentFillColorDefaultBrush` pressed (blends into bubble = pressed-in look) — keeping `TextOnAccentFillColorPrimaryBrush` foreground and theme-coherent on any accent color. `Foreground` and `TextElement.Foreground` are the same Avalonia property (`TextElement.ForegroundProperty` shared via `AddOwner`), so a `TextElement.Foreground` setter in the `:pointerover`/`:pressed` presenter rules overrides the FA theme's per-state `Foreground` flip at matching trigger priority.
+Decision taken: **neutral card surface on outgoing** (user veto of accent-family ramp — `AccentFillColor{Default,Secondary,Tertiary}` are the same accent at 100/90/80% alpha; alpha-over-same-color is pixel-identical → invisible card/states). `Foreground` and `TextElement.Foreground` are the same Avalonia property (`TextElement.ForegroundProperty` shared via `AddOwner`), so a `TextElement.Foreground` setter in the `:pointerover`/`:pressed` presenter rules overrides the FA theme's per-state `Foreground` flip at matching trigger priority.
 
-Edits to the style block (~L551):
+Edits to the style block (~L494 onward):
 
-1. `^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard` — `Background` `SubtleFillColorSecondaryBrush` → `AccentFillColorSecondaryBrush`.
-2. `^:outgoing ... Button.AttachmentCard:pointerover /template/ ContentPresenter` — `Background` → `AccentFillColorTertiaryBrush`; add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />`.
-3. `^:outgoing ... Button.AttachmentCard:pressed /template/ ContentPresenter` — `Background` `SubtleFillColorDisabledBrush` (transparent!) → `AccentFillColorDefaultBrush`; add same `TextElement.Foreground` on-accent setter.
+1. `^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard` — `Background` `SubtleFillColorSecondaryBrush` → `CardBackgroundFillColorDefaultBrush`; `TextElement.Foreground` `TextOnAccentFillColorPrimaryBrush` → `TextFillColorPrimaryBrush`. (Makes outgoing identical to incoming — intended.)
+2. `^:outgoing ... Button.AttachmentCard:pointerover /template/ ContentPresenter` — `Background` → `CardBackgroundFillColorSecondaryBrush`; add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />`.
+3. `^:outgoing ... Button.AttachmentCard:pressed /template/ ContentPresenter` — `Background` `SubtleFillColorDisabledBrush` (transparent!) → `SolidBackgroundFillColorTertiaryBrush`; add same `TextElement.Foreground` primary setter.
 4. `^:incoming ... Button.AttachmentCard:pointerover|:pressed` presenter rules — add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />` to each.
-5. `Button#PART_ReplyQuote` incoming rule — add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />`; outgoing rule — add `TextElement.Foreground` = `TextOnAccentFillColorPrimaryBrush`, `Background` → `AccentFillColorSecondaryBrush`.
-6. ReplyQuote `:pointerover` presenter rules — per direction: incoming `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing `TextElement.Foreground`=`TextOnAccentFillColorPrimaryBrush` + `Background`=`AccentFillColorTertiaryBrush`.
-7. ReplyQuote `:pressed` presenter rules — incoming `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing `TextElement.Foreground`=`TextOnAccentFillColorPrimaryBrush` + `Background`=`AccentFillColorDefaultBrush`.
-8. `Button.RetryAction` `:pointerover`/`:pressed` presenter rules — add `TextElement.Foreground`=`SystemFillColorCriticalBrush` to each (theme would flip it to `ButtonForeground`).
-9. `Border.ActionPill` (~L156): `CornerRadius="10"` → `CornerRadius="{StaticResource PillCornerRadius}"` (token exists, `Themes/Spacing.axaml:9`).
+5. `^:outgoing ... Border.ActionPill` (~L528): `TextElement.Foreground` `TextOnAccentFillColorPrimaryBrush` → `TextFillColorPrimaryBrush` (its fg now sits on the neutral card, not the accent bubble; bg `SubtleFillColorTertiaryBrush` + `CardStrokeColorDefaultBrush` border stay). Or collapse to match the incoming accent chip — pick `TextFillColorPrimaryBrush` to keep the translucent-pill look.
+6. `^:incoming /template/ Button#PART_ReplyQuote` — add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />`.
+7. `^:outgoing /template/ Button#PART_ReplyQuote` — `Background` → `CardBackgroundFillColorDefaultBrush`; `BorderBrush` `TextOnAccentFillColorPrimaryBrush` → `AccentFillColorDefaultBrush`; add `TextElement.Foreground` = `TextFillColorPrimaryBrush`.
+8. `Button#PART_ReplyQuote:pointerover /template/ ContentPresenter` — incoming: add `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing: `Background` → `CardBackgroundFillColorSecondaryBrush` + `TextElement.Foreground`=`TextFillColorPrimaryBrush`.
+9. `Button#PART_ReplyQuote:pressed /template/ ContentPresenter` — incoming: `Background` `SubtleFillColorDisabledBrush` → `SolidBackgroundFillColorTertiaryBrush` + `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing: `Background` `SubtleFillColorDisabledBrush` → `SolidBackgroundFillColorTertiaryBrush` + `TextElement.Foreground`=`TextFillColorPrimaryBrush`.
+10. `^:outgoing /template/ TextBlock.ReplyQuoteAuthor` (~L562) — `Foreground` `TextOnAccentFillColorPrimaryBrush` → `AccentFillColorDefaultBrush` (matches incoming author on the now-neutral card).
+11. `Button.RetryAction` `:pointerover`/`:pressed` presenter rules — add `TextElement.Foreground`=`SystemFillColorCriticalBrush` to each (theme would flip it to `ButtonForeground`).
+12. `Border.ActionPill` (~L156): `CornerRadius="10"` → `CornerRadius="{StaticResource PillCornerRadius}"` (token exists, `Themes/Spacing.axaml:9`).
+
+Leave `PART_LinkPreview` outgoing (`SubtleFillColorSecondaryBrush` bg + `TextOnAccentFillColorPrimaryBrush` URL) as-is — translucent on accent with on-accent text is the reviewed look; not flagged.
 
 ### R7. VM-010 compliance — rewrite the four new tests on fakes
 
@@ -353,7 +367,7 @@ private sealed class FakeFilePickerService : IFilePickerService
     public string? SavePath { get; set; }
     public Action? OnSave { get; set; }
     public (string Title, string SuggestedFileName, string? Extension, string? Label)? LastSave { get; private set; }
-    public Task<IReadOnlyList<string>> PickFilesAsync(string title, IReadOnlyList<string>? filters = null, bool allowMultiple = false, CancellationToken ct = default)
+    public Task<IReadOnlyList<string>> PickFilesAsync(string title, bool allowMultiple = false, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
     public Task<string?> PickFolderAsync(string title, CancellationToken ct = default) => Task.FromResult<string?>(null);
     public Task<string?> SaveFileAsync(string title, string suggestedFileName, string? defaultExtension = null, string? fileTypeLabel = null, CancellationToken ct = default)
