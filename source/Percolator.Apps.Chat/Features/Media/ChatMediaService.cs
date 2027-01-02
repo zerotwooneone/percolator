@@ -22,7 +22,10 @@ public sealed class ChatMediaService
     public string? SanitizeFileName(string? fileName, string contentType) =>
         SanitizeMediaFileName(fileName, contentType);
 
-    private static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+    // Explicit cross-platform set: Path.GetInvalidFileNameChars() is host-dependent
+    // (only '\0' and '/' on Linux/macOS). Control chars are covered by ContainsControlChar.
+    private static readonly char[] InvalidFileNameChars =
+        ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
     // Windows device names are reserved even with an extension ("CON.txt" still opens CON).
     private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)

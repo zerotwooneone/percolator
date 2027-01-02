@@ -18,8 +18,20 @@ internal static class AttachmentFileNames
     public static string? SanitizedFileName(MediaAttachmentDto attachment) =>
         ChatMediaService.SanitizeMediaFileName(attachment.FileName, attachment.ContentType);
 
+    /// <summary>Lowercases and strips `;` parameters so "IMAGE/PNG" and "text/plain; charset=utf-8" map correctly.</summary>
+    private static string? NormalizeMime(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return null;
+        }
+        var semi = contentType.IndexOf(';');
+        var mime = (semi >= 0 ? contentType[..semi] : contentType).Trim();
+        return mime.Length == 0 ? null : mime.ToLowerInvariant();
+    }
+
     /// <summary>Deterministic MIME → extension map; unknown types fall back to .bin.</summary>
-    public static string ExtensionFor(string? contentType) => contentType switch
+    public static string ExtensionFor(string? contentType) => NormalizeMime(contentType) switch
     {
         "image/png" => ".png",
         "image/jpeg" or "image/jpg" => ".jpg",
@@ -38,7 +50,7 @@ internal static class AttachmentFileNames
     };
 
     /// <summary>Human-readable card label for stripped attachments ("Image (PNG)", etc.).</summary>
-    public static string TypeLabel(string? contentType) => contentType switch
+    public static string TypeLabel(string? contentType) => NormalizeMime(contentType) switch
     {
         "image/png" => "Image (PNG)",
         "image/jpeg" or "image/jpg" => "Image (JPEG)",
@@ -72,9 +84,9 @@ internal static class AttachmentFileNames
             return sanitized;
         }
 
-        var hex = attachment.BlobId.HexDigest;
-        var prefix = hex.Length > 6 ? hex[..6] : hex;
+        var hex = attachment.BlobId.HexDigest ?? string.Empty;
+        var suffix = hex.Length > 0 ? $"-{(hex.Length > 6 ? hex[..6] : hex)}" : string.Empty;
         var stamp = messageTimestampUtc.ToLocalTime().ToString("yyyy-MM-dd-HHmmss");
-        return $"percolator-{stamp}-{prefix}{ExtensionFor(attachment.ContentType)}";
+        return $"percolator-{stamp}{suffix}{ExtensionFor(attachment.ContentType)}";
     }
 }
