@@ -244,7 +244,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
                     currentContact.State is ContactState.PendingApproval or ContactState.Rejected)
                 {
                     return DomainResult<DirectRatchetSession>.Failure(new DomainError(
-                        "CONTACT_TEARDOWN",
+                        DomainErrorCodes.ContactTeardown,
                         "Contact was deleted or restaged before initiation committed."));
                 }
             }

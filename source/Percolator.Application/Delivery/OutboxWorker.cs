@@ -199,6 +199,15 @@ public sealed class OutboxWorker
         {
             job.MarkDelivered(_timeProvider);
         }
+        else if (failure?.Code == DomainErrorCodes.ContactTeardown)
+        {
+            // Terminal: peer delete/block already removed this row — persisting here
+            // would resurrect the deleted OpsOutboxJobs row with its plaintext payload.
+            _logger.LogInformation(
+                "Pairwise outbox job {JobId} for channel {ChannelId} dropped: recipient contact/channel was deleted or blocked.",
+                job.Id, job.ChannelId);
+            return;
+        }
         else
         {
             var nextAttempt = OutboxRetryPolicy.CalculateNextAttempt(job.RetryCount, _timeProvider.UtcNow);

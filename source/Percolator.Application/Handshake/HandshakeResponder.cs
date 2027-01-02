@@ -330,7 +330,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     currentContact.State is ContactState.PendingApproval or ContactState.Rejected)
                 {
                     return DomainResult.Failure(new DomainError(
-                        "CONTACT_TEARDOWN",
+                        DomainErrorCodes.ContactTeardown,
                         "Contact was deleted or restaged before handshake processing completed."));
                 }
             }
