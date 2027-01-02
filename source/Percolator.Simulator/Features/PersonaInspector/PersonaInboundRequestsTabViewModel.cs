@@ -17,6 +17,7 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
 
     public ObservableCollection<PendingInboundRequestReadModel> Requests { get; } = new();
     public ObservableCollection<PendingGroupInviteReadModel> GroupInvites { get; } = new();
+    public ObservableCollection<IntroductionConsentReadModel> Introductions { get; } = new();
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -35,6 +36,8 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
             .Where(evt => evt is PersonaInboundRequestReceivedEvent
                        or PersonaInboundRequestResolvedEvent
                        or PersonaGroupInvitationReceivedEvent
+                       or PersonaIntroductionConsentRequestedEvent
+                       or PersonaIntroductionConsentResolvedEvent
                        or PersonaChannelUpdatedEvent)
             .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (_,ct) =>
@@ -67,7 +70,14 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
                 GroupInvites.Add(inv);
             }
 
-            HasAnyPendingRequests = Requests.Count > 0 || GroupInvites.Count > 0;
+            var introList = await _facade.GetPendingIntroductionConsentsAsync();
+            Introductions.Clear();
+            foreach (var intro in introList)
+            {
+                Introductions.Add(intro);
+            }
+
+            HasAnyPendingRequests = Requests.Count > 0 || GroupInvites.Count > 0 || Introductions.Count > 0;
         }
         catch (Exception ex)
         {
@@ -168,6 +178,52 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             ErrorMessage = $"Accept group invite error: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task AllowIntroductionAsync(IntroductionConsentReadModel consent, CancellationToken ct)
+    {
+        if (consent == null) return;
+        ErrorMessage = null;
+        try
+        {
+            var result = await _facade.RespondToIntroductionConsentAsync(consent.RequestId, IntroductionConsentDecision.Allow, ct);
+            if (result.IsFailure)
+            {
+                ErrorMessage = $"Allow introduction failed: {result.Error.Description}";
+            }
+            else
+            {
+                await RefreshRequestsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Allow introduction error: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task DeclineIntroductionAsync(IntroductionConsentReadModel consent, CancellationToken ct)
+    {
+        if (consent == null) return;
+        ErrorMessage = null;
+        try
+        {
+            var result = await _facade.RespondToIntroductionConsentAsync(consent.RequestId, IntroductionConsentDecision.Decline, ct);
+            if (result.IsFailure)
+            {
+                ErrorMessage = $"Decline introduction failed: {result.Error.Description}";
+            }
+            else
+            {
+                await RefreshRequestsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Decline introduction error: {ex.Message}";
         }
     }
 

@@ -48,6 +48,7 @@ public sealed partial class PersonaInspectorViewModel : ViewModelBase
 
     public PersonaConversationsTabViewModel ConversationsTab { get; }
     public PersonaInboundRequestsTabViewModel InboundRequestsTab { get; }
+    public PersonaTransfersTabViewModel TransfersTab { get; }
     public PersonaCryptoTabViewModel CryptoTab { get; }
     public PersonaExchangesTabViewModel ExchangesTab { get; }
 
@@ -72,6 +73,7 @@ public sealed partial class PersonaInspectorViewModel : ViewModelBase
         // Initialize child tab ViewModels
         ConversationsTab = new PersonaConversationsTabViewModel(_facade, _filePicker);
         InboundRequestsTab = new PersonaInboundRequestsTabViewModel(_facade);
+        TransfersTab = new PersonaTransfersTabViewModel(_facade, _filePicker);
         CryptoTab = new PersonaCryptoTabViewModel(_facade);
         ExchangesTab = new PersonaExchangesTabViewModel(_facade, _windowManager);
 
@@ -202,6 +204,7 @@ public sealed partial class PersonaInspectorViewModel : ViewModelBase
     {
         ConversationsTab.Dispose();
         InboundRequestsTab.Dispose();
+        TransfersTab.Dispose();
         CryptoTab.Dispose();
         ExchangesTab.Dispose();
     }

@@ -141,7 +141,19 @@
                 </ContentControl>
             </TabItem>
 
-            <!-- Tab 3: Cryptographic & Ratchet State -->
+            <!-- Tab 3: File Transfers (polls only while selected) -->
+            <TabItem Header="📦 Transfers"
+                     IsSelected="{Binding TransfersTab.IsPollingActive, Mode=OneWayToSource}">
+                <ContentControl Content="{Binding TransfersTab}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type vm:PersonaTransfersTabViewModel}">
+                            <vm:PersonaTransfersTabView />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </TabItem>
+
+            <!-- Tab 4: Cryptographic & Ratchet State -->
             <TabItem Header="🔐 Crypto &amp; Ratchet State">
                 <ContentControl Content="{Binding CryptoTab}">
                     <ContentControl.ContentTemplate>

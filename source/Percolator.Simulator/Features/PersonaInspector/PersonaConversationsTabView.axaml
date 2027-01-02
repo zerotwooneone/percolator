@@ -196,6 +196,52 @@
                                     Foreground="{DynamicResource TextPrimary}"
                                     CornerRadius="{DynamicResource ControlCornerRadius}" />
 
+                            <Button Content="🤝 Introduce"
+                                    Padding="8,4"
+                                    FontSize="11"
+                                    Background="{DynamicResource BgSubtle}"
+                                    Foreground="{DynamicResource TextPrimary}"
+                                    CornerRadius="{DynamicResource ControlCornerRadius}"
+                                    IsVisible="{Binding IsDirectConversationSelected}"
+                                    ToolTip.Tip="Introduce another contact to this peer">
+                                <Button.Flyout>
+                                    <Flyout Placement="BottomEdgeAlignedLeft" IsOpen="{Binding IsIntroduceFlyoutOpen, Mode=TwoWay}">
+                                        <Border Width="300" Padding="12" Background="{DynamicResource BgSurface}">
+                                            <StackPanel Spacing="8">
+                                                <TextBlock Text="Introduce Contact" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextPrimary}" />
+                                                <TextBlock Text="Select a contact to introduce to this peer:"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextSecondary}"
+                                                           TextWrapping="Wrap" />
+                                                <ComboBox ItemsSource="{Binding IntroduceCandidates}"
+                                                          SelectedItem="{Binding SelectedIntroCandidate, Mode=TwoWay}"
+                                                          HorizontalAlignment="Stretch"
+                                                          PlaceholderText="Choose contact…">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate x:DataType="nodes:ConversationSummaryReadModel">
+                                                            <TextBlock Text="{Binding Title}" />
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <TextBox Text="{Binding IntroNoteText, Mode=TwoWay}"
+                                                         PlaceholderText="Optional note..."
+                                                         AcceptsReturn="True"
+                                                         MaxHeight="60"
+                                                         FontSize="11" />
+                                                <Button Content="Send Introduction"
+                                                        Command="{Binding SendIntroductionCommand}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        HorizontalAlignment="Right"
+                                                        Background="{DynamicResource AccentPrimary}"
+                                                        Foreground="White"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+
                             <!-- TTL Dropdown -->
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="⏳ TTL:" FontSize="11" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />

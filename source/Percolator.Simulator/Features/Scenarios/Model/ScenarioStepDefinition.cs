@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using Percolator.Simulator.Features.Nodes;
 
 namespace Percolator.Simulator.Features.Scenarios.Model;
 
@@ -37,6 +38,8 @@ namespace Percolator.Simulator.Features.Scenarios.Model;
 [JsonDerivedType(typeof(PauseFileTransferStep), "PauseFileTransfer")]
 [JsonDerivedType(typeof(ResumeFileTransferStep), "ResumeFileTransfer")]
 [JsonDerivedType(typeof(CancelFileTransferStep), "CancelFileTransfer")]
+[JsonDerivedType(typeof(IntroducePeerStep), "IntroducePeer")]
+[JsonDerivedType(typeof(RespondToIntroductionStep), "RespondToIntroduction")]
 public abstract record ScenarioStepDefinition
 {
     public abstract string DisplayText { get; }
@@ -234,4 +237,24 @@ public sealed record ResumeFileTransferStep(string PersonaAlias) : ScenarioStepD
 public sealed record CancelFileTransferStep(string PersonaAlias) : ScenarioStepDefinition
 {
     public override string DisplayText => $"Cancel File Transfer: '{PersonaAlias}'";
+}
+
+// -----------------------------------------------------------------------------
+// Peer Introduction Steps
+// -----------------------------------------------------------------------------
+
+public sealed record IntroducePeerStep(
+    string InitiatorAlias,
+    string ChannelPeerAlias,
+    string CandidateAlias,
+    string? Note = null) : ScenarioStepDefinition
+{
+    public override string DisplayText => $"Introduce Peer: '{InitiatorAlias}' introduces '{CandidateAlias}' to '{ChannelPeerAlias}'";
+}
+
+public sealed record RespondToIntroductionStep(
+    string ResponderAlias,
+    IntroductionConsentDecision Decision) : ScenarioStepDefinition
+{
+    public override string DisplayText => $"Respond To Introduction: '{ResponderAlias}' ➔ {Decision}";
 }

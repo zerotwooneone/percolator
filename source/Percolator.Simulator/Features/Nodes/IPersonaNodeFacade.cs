@@ -60,6 +60,7 @@ public interface IPersonaNodeFacade
     Task<DomainResult> PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default);
     Task<DomainResult> ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default);
     Task<DomainResult> CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default);
+    Task<DomainResult> StopSeedingFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default);
     Task<IReadOnlyList<TransferSessionReadModel>> GetFileTransfersAsync(CancellationToken ct = default);
 
     Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, string? description = null, byte[]? avatarImageBytes = null, string? avatarMimeType = null, CancellationToken ct = default);
@@ -85,8 +86,9 @@ public interface IPersonaNodeFacade
     /// </summary>
     Task<IReadOnlyList<Percolator.Apps.Chat.Features.Groups.GroupMemberReadModel>> GetGroupMembersAsync(ChannelId channelId, CancellationToken ct = default);
 
-    Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default);
-    Task<DomainResult> RespondToIntroductionConsentAsync(Percolator.Domain.Identities.ValueObjects.IntroductionConsentId consentId, bool accept, CancellationToken ct = default);
+    Task<DomainResult> IntroducePeerAsync(ChannelId channelId, PublicIdentityId candidatePeerId, string? note = null, CancellationToken ct = default);
+    Task<IReadOnlyList<IntroductionConsentReadModel>> GetPendingIntroductionConsentsAsync(CancellationToken ct = default);
+    Task<DomainResult> RespondToIntroductionConsentAsync(Percolator.Domain.Identities.ValueObjects.IntroductionConsentId consentId, IntroductionConsentDecision decision, CancellationToken ct = default);
 
     Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
     Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default);

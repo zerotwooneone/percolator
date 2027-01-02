@@ -202,6 +202,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
             services.AddSingleton<IPeerProfileQueryService, PeerProfileQueryService>();
             services.AddScoped<IPeerAvatarQueryService, PeerAvatarQueryService>();
+            services.AddScoped<Percolator.Apps.Chat.Features.Introductions.IPeerIntroductionConsentQueryService,
+                Percolator.Apps.Chat.Features.Introductions.PeerIntroductionConsentQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
         });

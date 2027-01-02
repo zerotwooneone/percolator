@@ -849,6 +849,39 @@ internal sealed class ScenarioRunnerService
                 }
                 break;
 
+            case IntroducePeerStep s:
+                var introInitiator = GetPersona(ctx, s.InitiatorAlias);
+                var channelPeer = GetPersona(ctx, s.ChannelPeerAlias);
+                var introCandidate = GetPersona(ctx, s.CandidateAlias);
+                var introChannelId = await ResolveDirectChannelIdAsync(introInitiator, channelPeer, ct).ConfigureAwait(false);
+                var introResult = await introInitiator.IntroducePeerAsync(introChannelId, introCandidate.PublicIdentityId, s.Note, ct).ConfigureAwait(false);
+                if (!introResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Introduce peer failed on '{s.InitiatorAlias}': {introResult.Error.Code} - {introResult.Error.Description}");
+                }
+                break;
+
+            case RespondToIntroductionStep s:
+                var responder = GetPersona(ctx, s.ResponderAlias);
+                IntroductionConsentReadModel? pendingConsent = null;
+                await WaitForStepAsync(
+                    responder,
+                    async c =>
+                    {
+                        var consents = await responder.GetPendingIntroductionConsentsAsync(c).ConfigureAwait(false);
+                        pendingConsent = consents.FirstOrDefault();
+                        return pendingConsent is not null;
+                    },
+                    $"pending introduction consent on '{s.ResponderAlias}'",
+                    ct).ConfigureAwait(false);
+
+                var respondResult = await responder.RespondToIntroductionConsentAsync(pendingConsent!.RequestId, s.Decision, ct).ConfigureAwait(false);
+                if (!respondResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Respond to introduction failed on '{s.ResponderAlias}': {respondResult.Error.Code} - {respondResult.Error.Description}");
+                }
+                break;
+
             default:
                 _logSink?.Log(new SimulatorLogEntry(
                     DateTimeOffset.UtcNow,

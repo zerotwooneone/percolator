@@ -56,6 +56,20 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     private bool _hasSelectedConversation;
 
     [ObservableProperty]
+    private bool _isDirectConversationSelected;
+
+    public ObservableCollection<ConversationSummaryReadModel> IntroduceCandidates { get; } = new();
+
+    [ObservableProperty]
+    private ConversationSummaryReadModel? _selectedIntroCandidate;
+
+    [ObservableProperty]
+    private string? _introNoteText;
+
+    [ObservableProperty]
+    private bool _isIntroduceFlyoutOpen;
+
+    [ObservableProperty]
     private string? _errorMessage;
 
     [ObservableProperty]
@@ -120,6 +134,7 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
             SelectedConversation = Conversations.FirstOrDefault(c => c.ChannelId == wantedId)
                 ?? (wantedId == null ? Conversations.FirstOrDefault() : null);
             HasSelectedConversation = SelectedConversation != null;
+            UpdateIntroduceCandidates();
         }
         catch (Exception ex)
         {
@@ -130,8 +145,50 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     partial void OnSelectedConversationChanged(ConversationSummaryReadModel? value)
     {
         HasSelectedConversation = value != null;
+        IsDirectConversationSelected = value is { IsGroup: false };
+        UpdateIntroduceCandidates();
         _ = LoadTranscriptAsync();
         _ = LoadGroupMembersAsync();
+    }
+
+    private void UpdateIntroduceCandidates()
+    {
+        var selectedPeerId = SelectedConversation?.RemotePeerId;
+        IntroduceCandidates.Clear();
+        foreach (var c in Conversations.Where(c =>
+                     !c.IsGroup && c.RemotePeerId is not null && c.RemotePeerId != selectedPeerId))
+        {
+            IntroduceCandidates.Add(c);
+        }
+    }
+
+    [RelayCommand]
+    public async Task SendIntroductionAsync(CancellationToken ct)
+    {
+        if (SelectedConversation is null || !IsDirectConversationSelected) return;
+        if (SelectedIntroCandidate?.RemotePeerId is not { } candidatePeerId) return;
+
+        ErrorMessage = null;
+        try
+        {
+            var note = string.IsNullOrWhiteSpace(IntroNoteText) ? null : IntroNoteText.Trim();
+            var result = await _facade.IntroducePeerAsync(
+                SelectedConversation.ChannelId, candidatePeerId, note, ct);
+            if (result.IsFailure)
+            {
+                ErrorMessage = $"Introduction failed: {result.Error.Description}";
+            }
+            else
+            {
+                IsIntroduceFlyoutOpen = false;
+                IntroNoteText = null;
+                SelectedIntroCandidate = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Introduction error: {ex.Message}";
+        }
     }
 
     public async Task LoadGroupMembersAsync()

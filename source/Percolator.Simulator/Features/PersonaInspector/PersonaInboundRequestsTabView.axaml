@@ -177,6 +177,72 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <!-- Pending Peer Introductions -->
+                        <Border IsVisible="{Binding Introductions.Count}"
+                                Background="#2B2117"
+                                BorderBrush="#E3B341"
+                                BorderThickness="0,1,0,0"
+                                Padding="16,10">
+                            <TextBlock Text="PENDING PEER INTRODUCTIONS" FontSize="11" FontWeight="Bold" Foreground="#E3B341" />
+                        </Border>
+                        <ItemsControl ItemsSource="{Binding Introductions}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="nodes:IntroductionConsentReadModel">
+                                    <Border BorderBrush="{DynamicResource BorderSubtle}"
+                                            BorderThickness="0,0,0,1"
+                                            Padding="16,12">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Avatar / Icon -->
+                                            <TextBlock Grid.Column="0" Text="🤝" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
+
+                                            <!-- Details -->
+                                            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding CandidateDisplayName}"
+                                                           FontWeight="Bold"
+                                                           FontSize="13"
+                                                           Foreground="{DynamicResource TextPrimary}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           MaxLines="1" />
+                                                <TextBlock Text="{Binding RemotePeerId, StringFormat='Requested by: {0}'}"
+                                                           FontFamily="{DynamicResource MonospaceFont}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                                <TextBlock Text="{Binding Note, StringFormat='Note: {0}'}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextSecondary}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           MaxLines="2"
+                                                           IsVisible="{Binding Note, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                                <TextBlock Text="{Binding CreatedAtUtc, StringFormat='Requested At: {0:yyyy-MM-dd HH:mm:ss} UTC'}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                            </StackPanel>
+
+                                            <!-- Action Buttons -->
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button Content="✓ Allow"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).AllowIntroductionCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource AccentPrimary}"
+                                                        Foreground="White"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                                <Button Content="✕ Decline"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).DeclineIntroductionCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource BgSubtle}"
+                                                        Foreground="{DynamicResource TextPrimary}"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "09 Peer Introductions",
+  "description": "Verifies the peer-introduction flow: Alice introduces Carol to Bob over an established direct channel; Bob allows the consent and the forwarded introduction card reaches Carol without errors.",
+  "steps": [
+    {
+      "$type": "SpawnPersonas",
+      "aliases": [
+        "Alice",
+        "Bob",
+        "Carol"
+      ]
+    },
+    {
+      "$type": "SpawnRelay",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "RegisterMailboxes",
+      "relayAlias": "Relay-1",
+      "personaAliases": [
+        "Alice",
+        "Bob",
+        "Carol"
+      ]
+    },
+    {
+      "$type": "PublishPreKeys",
+      "relayAlias": "Relay-1",
+      "personaAliases": [
+        "Alice",
+        "Bob",
+        "Carol"
+      ],
+      "oneTimeKeyCount": 25
+    },
+    {
+      "$type": "InitiateRelayedHandshake",
+      "initiatorAlias": "Alice",
+      "targetAlias": "Bob",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "ApprovePendingHandshake",
+      "ownerAlias": "Bob",
+      "senderAlias": "Alice"
+    },
+    {
+      "$type": "InitiateRelayedHandshake",
+      "initiatorAlias": "Alice",
+      "targetAlias": "Carol",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "ApprovePendingHandshake",
+      "ownerAlias": "Carol",
+      "senderAlias": "Alice"
+    },
+    {
+      "$type": "IntroducePeer",
+      "initiatorAlias": "Alice",
+      "channelPeerAlias": "Bob",
+      "candidateAlias": "Carol",
+      "note": "Carol is my colleague from the graph team."
+    },
+    {
+      "$type": "RespondToIntroduction",
+      "responderAlias": "Bob",
+      "decision": "Allow"
+    }
+  ],
+  "assertions": [
+    {
+      "$type": "AssertZeroErrors"
+    }
+  ]
+}

@@ -64,6 +64,18 @@ public sealed record PendingGroupInviteReadModel(
     string InviterDisplayName,
     DateTimeOffset ExpiresAtUtc);
 
+public sealed record IntroductionConsentReadModel(
+    Percolator.Domain.Identities.ValueObjects.IntroductionConsentId RequestId,
+    ChannelId ChannelId,
+    PublicIdentityId RemotePeerId,
+    PublicIdentityId CandidatePeerId,
+    string CandidateDisplayName,
+    string? Note,
+    DateTimeOffset CreatedAtUtc);
+
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<IntroductionConsentDecision>))]
+public enum IntroductionConsentDecision { Allow, Decline }
+
 public abstract record PersonaDomainEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc);
 public sealed record PersonaMessageReceivedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, Guid MessageId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaDrainStateChangedEvent(PublicIdentityId PersonaId, bool IsActive, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);

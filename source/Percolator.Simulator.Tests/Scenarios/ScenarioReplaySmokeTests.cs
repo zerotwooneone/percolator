@@ -38,6 +38,7 @@ public sealed class ScenarioReplaySmokeTests
 
     [TestCase("02-relayed-stealth-and-chat.json")]
     [TestCase("06-group-chat-and-epochs.json")]
+    [TestCase("09-introductions.json")]
     [CancelAfter(300_000)]
     public async Task ShippedScenario_ReplaysEndToEnd(string fileName)
     {

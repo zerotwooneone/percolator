@@ -752,6 +752,15 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }).ConfigureAwait(false);
     }
 
+    public async Task<DomainResult> StopSeedingFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)
+    {
+        return await _personaHost.ExecuteScopedAsync(async ports =>
+        {
+            var ftHandler = ports.Resolve<IFileTransferActionHandler>();
+            return await ftHandler.StopSeedingAsync(sessionId, ct).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<TransferSessionReadModel>> GetFileTransfersAsync(CancellationToken ct = default)
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
@@ -1051,34 +1060,54 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }).ConfigureAwait(false);
     }
 
-    public async Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default)
+    public async Task<DomainResult> IntroducePeerAsync(ChannelId channelId, PublicIdentityId candidatePeerId, string? note = null, CancellationToken ct = default)
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
             var chatService = ports.Resolve<IChatService>();
 
             var contact = await ports.Resolve<IPeerContactQueryService>()
-                .GetContactDetailAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false);
-            var candidateDisplayName = contact?.DisplayName ?? peerB.ToString()[..8];
-            var forwardChannelId = await FindDirectChannelIdForPeerAsync(ports, PublicIdentityId, peerB, ct).ConfigureAwait(false);
+                .GetContactDetailAsync(PublicIdentityId, candidatePeerId, ct).ConfigureAwait(false);
+            var candidateDisplayName = contact?.DisplayName ?? candidatePeerId.ToString()[..8];
+            var forwardChannelId = await FindDirectChannelIdForPeerAsync(ports, PublicIdentityId, candidatePeerId, ct).ConfigureAwait(false);
 
             var command = new RequestIntroductionConsentCommand(
                 channelId,
                 PublicIdentityId,
-                peerB,
+                candidatePeerId,
                 candidateDisplayName,
-                forwardChannelId);
+                forwardChannelId,
+                note);
             var result = await chatService.RequestIntroductionConsentAsync(command, ct).ConfigureAwait(false);
             return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
         }).ConfigureAwait(false);
     }
 
-    public async Task<DomainResult> RespondToIntroductionConsentAsync(IntroductionConsentId consentId, bool accept, CancellationToken ct = default)
+    public async Task<IReadOnlyList<IntroductionConsentReadModel>> GetPendingIntroductionConsentsAsync(CancellationToken ct = default)
+    {
+        return await _personaHost.ExecuteScopedAsync(async ports =>
+        {
+            var pending = await ports.Resolve<IPeerIntroductionConsentQueryService>()
+                .GetPendingInboundRequestsAsync(PublicIdentityId, ct).ConfigureAwait(false);
+            return (IReadOnlyList<IntroductionConsentReadModel>)pending
+                .Select(c => new IntroductionConsentReadModel(
+                    c.RequestId,
+                    c.ChannelId,
+                    c.RemotePeerId,
+                    c.CandidatePeerId,
+                    c.CandidateDisplayName,
+                    c.Note,
+                    c.CreatedAtUtc))
+                .ToList();
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> RespondToIntroductionConsentAsync(IntroductionConsentId consentId, IntroductionConsentDecision decision, CancellationToken ct = default)
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
             var chatService = ports.Resolve<IChatService>();
-            var command = new RespondToIntroductionConsentCommand(consentId, accept);
+            var command = new RespondToIntroductionConsentCommand(consentId, decision == IntroductionConsentDecision.Allow);
             return await chatService.RespondToIntroductionConsentAsync(command, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
