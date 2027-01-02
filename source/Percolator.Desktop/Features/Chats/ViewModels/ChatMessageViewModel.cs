@@ -106,6 +106,9 @@ public sealed partial class ChatMessageViewModel : ViewModelBase, IChatTranscrip
     public bool ShowAuthorHeader => Model.ShowAuthorHeader;
     public bool IsContinuation => Model.IsContinuation;
 
+    /// <summary>Direct conversation — the bubble hides the author-name header via <c>:dm</c>.</summary>
+    public bool IsDirectMessage => Model.IsDirectMessage;
+
     public string FormattedTime => TimestampUtc.ToLocalTime().ToString("t");
 
     public ChatMessageViewModel(
@@ -169,6 +172,10 @@ public sealed partial class ChatMessageViewModel : ViewModelBase, IChatTranscrip
         {
             OnPropertyChanged(nameof(ShowAuthorHeader));
             OnPropertyChanged(nameof(IsContinuation));
+        }
+        else if (e.PropertyName == nameof(ChatMessageModel.IsDirectMessage))
+        {
+            OnPropertyChanged(nameof(IsDirectMessage));
         }
         else if (e.PropertyName == nameof(ChatMessageModel.EditedAtUtc))
         {

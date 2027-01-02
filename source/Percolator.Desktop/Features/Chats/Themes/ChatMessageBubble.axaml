@@ -61,7 +61,7 @@
                             <MenuItem Header="Copy" Command="{Binding CopyCommand}" />
                             <MenuItem Header="Reply" Command="{Binding ReplyCommand}" />
                             <MenuItem Header="Edit" Command="{Binding EditCommand}" />
-                            <MenuItem Header="React 👍" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
+                            <MenuItem Header="React" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
                             <Separator />
                             <MenuItem Header="Delete" Command="{Binding DeleteMessageCommand}" />
                         </MenuFlyout>
@@ -140,10 +140,9 @@
                                                     Margin="0,0,0,2"
                                                     Padding="8,6">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="📎"
-                                                               FontSize="12"
-                                                               VerticalAlignment="Center"
-                                                               FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
+                                                    <common:NerdIcon GlyphType="Attachment"
+                                                                     FontSize="12"
+                                                                     VerticalAlignment="Center" />
                                                     <StackPanel>
                                                         <TextBlock Text="{Binding DisplayName}"
                                                                    FontSize="12"
@@ -420,6 +419,11 @@
             <Setter Property="IsVisible" Value="True" />
         </Style>
         <Style Selector="^:incoming:continuation /template/ TextBlock#PART_AuthorHeader">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <!-- Direct chats: the author name duplicates the chat header — always hide it.
+             Must follow ^:incoming (equal specificity, later rule wins). -->
+        <Style Selector="^:dm /template/ TextBlock#PART_AuthorHeader">
             <Setter Property="IsVisible" Value="False" />
         </Style>
 

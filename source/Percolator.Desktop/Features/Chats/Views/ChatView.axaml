@@ -66,11 +66,14 @@
                     </StackPanel>
 
                     <!-- Introduce Contact (direct conversations only) -->
-                    <Button Content="🤝 Introduce"
-                            FontSize="12"
+                    <Button FontSize="12"
                             Padding="8,4"
                             IsVisible="{Binding Is1To1Conversation}"
                             ToolTip.Tip="Introduce a contact to this peer">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <common:NerdIcon GlyphType="Handshake" FontSize="14" />
+                            <TextBlock Text="Introduce" VerticalAlignment="Center" />
+                        </StackPanel>
                         <Button.Flyout>
                             <Flyout Placement="BottomEdgeAlignedRight" IsOpen="{Binding IsIntroduceFlyoutOpen, Mode=TwoWay}">
                                 <Border Width="300" Padding="12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
@@ -120,7 +123,7 @@
                 IsVisible="{Binding HasPendingIntroduction}">
             <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <TextBlock Text="🤝" VerticalAlignment="Center" />
+                    <common:NerdIcon GlyphType="Handshake" FontSize="14" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding PendingIntroductionText}"
                                Foreground="{DynamicResource SystemFillColorSuccessBrush}"
                                FontWeight="Medium"
@@ -185,7 +188,7 @@
                                 Margin="0,0,0,6">
                             <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto">
                                 <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <TextBlock Text="📦" FontSize="14" VerticalAlignment="Center" />
+                                    <common:NerdIcon GlyphType="PackageVariant" FontSize="14" VerticalAlignment="Center" />
                                     <TextBlock Text="{Binding RootBundleName}" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="250" />
                                     <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
                                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -202,7 +205,10 @@
                                             Padding="4,1"
                                             VerticalAlignment="Center"
                                             IsVisible="{Binding IsSeeding}">
-                                        <TextBlock Text="🌱 Seeding" FontSize="10" Foreground="{DynamicResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" />
+                                        <StackPanel Orientation="Horizontal" Spacing="3">
+                                            <common:NerdIcon GlyphType="Sprout" FontSize="10" Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
+                                            <TextBlock Text="Seeding" FontSize="10" Foreground="{DynamicResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" />
+                                        </StackPanel>
                                     </Border>
                                     <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" IsVisible="{Binding ShowProgress}" />
                                 </StackPanel>

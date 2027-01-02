@@ -438,7 +438,7 @@ public sealed class RelayStateService : IRelayStateService
 
         var displayName = !string.IsNullOrWhiteSpace(friendlyName)
             ? friendlyName
-            : (entry != null && !string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.DisplayName : endpoint.ToString());
+            : (entry != null && !string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.DisplayName : endpoint.HostPort);
 
         // Commit phase: rail append + flat-list rebuild run on the UI thread.
         var model = await OnUiThread.RunAsync(() =>

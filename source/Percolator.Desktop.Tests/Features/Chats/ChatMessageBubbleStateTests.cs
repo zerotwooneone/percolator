@@ -26,7 +26,8 @@ public sealed class ChatMessageBubbleStateTests
         bool showAuthorHeader = true,
         DateTimeOffset? editedAtUtc = null,
         IReadOnlyList<ReactionGroupModel>? reactions = null,
-        bool isExpired = false)
+        bool isExpired = false,
+        bool isDirectMessage = false)
     {
         var model = new ChatMessageModel(
             PayloadId.New(),
@@ -43,6 +44,7 @@ public sealed class ChatMessageBubbleStateTests
         {
             ShowAuthorHeader = showAuthorHeader,
             IsExpired = isExpired,
+            IsDirectMessage = isDirectMessage,
         };
         return new ChatMessageViewModel(model);
     }
@@ -130,5 +132,14 @@ public sealed class ChatMessageBubbleStateTests
         state.HasFlag(ChatBubbleVisualState.Failed).Should().BeTrue();
         state.HasFlag(ChatBubbleVisualState.Continuation).Should().BeTrue();
         state.HasFlag(ChatBubbleVisualState.Edited).Should().BeTrue();
+    }
+
+    [Test]
+    public void Derive_DirectMessage_SetsDmFlag()
+    {
+        ChatMessageBubbleState.Derive(NewVm(isOutgoing: false, isDirectMessage: true))
+            .HasFlag(ChatBubbleVisualState.DirectMessage).Should().BeTrue();
+        ChatMessageBubbleState.Derive(NewVm(isOutgoing: false))
+            .HasFlag(ChatBubbleVisualState.DirectMessage).Should().BeFalse();
     }
 }

@@ -23,7 +23,8 @@
                 <Grid>
                     <StackPanel IsVisible="{Binding HasSelectedRelay}" Spacing="2">
                         <TextBlock Text="{Binding HeaderTitle}"
-                                   Theme="{StaticResource SubtitleTextBlockStyle}"
+                                   Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                   ToolTip.Tip="{Binding HeaderTitle}"
                                    MaxLines="1"
                                    TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding SelectedRelayEndpoint.Value}"

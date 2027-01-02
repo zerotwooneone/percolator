@@ -22,7 +22,8 @@ using Percolator.Desktop.Features.Chats.ViewModels;
 /// Pseudo-classes (set from VM state via <see cref="ChatMessageBubbleState.Derive"/>):
 /// <c>:outgoing</c>/<c>:incoming</c>, <c>:continuation</c> (grouped within a sender
 /// group), <c>:tombstone</c> (deleted or expired), <c>:failed</c>, <c>:sending</c>,
-/// <c>:edited</c>, <c>:has-reactions</c>. <c>:pointerover</c> is managed by Avalonia.
+/// <c>:edited</c>, <c>:has-reactions</c>, <c>:dm</c> (1-to-1 direct conversation — hides the
+/// redundant author-name header). <c>:pointerover</c> is managed by Avalonia.
 /// </summary>
 [PseudoClasses(
     OutgoingPseudoClass,
@@ -33,7 +34,8 @@ using Percolator.Desktop.Features.Chats.ViewModels;
     SendingPseudoClass,
     EditedPseudoClass,
     HasReactionsPseudoClass,
-    FlyoutOpenPseudoClass)]
+    FlyoutOpenPseudoClass,
+    DmPseudoClass)]
 [TemplatePart(PartAvatarSlot, typeof(Panel))]
 [TemplatePart(PartAvatar, typeof(PeerAvatar))]
 [TemplatePart(PartAuthorHeader, typeof(TextBlock))]
@@ -63,6 +65,7 @@ public class ChatMessageBubble : TemplatedControl
     public const string EditedPseudoClass = ":edited";
     public const string HasReactionsPseudoClass = ":has-reactions";
     public const string FlyoutOpenPseudoClass = ":flyout-open";
+    public const string DmPseudoClass = ":dm";
 
     // ---- Template part names (see Features/Chats/Themes/ChatMessageBubble.axaml) ----
     public const string PartAvatarSlot = "PART_AvatarSlot";
@@ -239,6 +242,7 @@ public class ChatMessageBubble : TemplatedControl
         PseudoClasses.Set(SendingPseudoClass, state.HasFlag(ChatBubbleVisualState.Sending));
         PseudoClasses.Set(EditedPseudoClass, state.HasFlag(ChatBubbleVisualState.Edited));
         PseudoClasses.Set(HasReactionsPseudoClass, state.HasFlag(ChatBubbleVisualState.HasReactions));
+        PseudoClasses.Set(DmPseudoClass, state.HasFlag(ChatBubbleVisualState.DirectMessage));
     }
 }
 
@@ -258,6 +262,7 @@ internal enum ChatBubbleVisualState
     Sending = 1 << 5,
     Edited = 1 << 6,
     HasReactions = 1 << 7,
+    DirectMessage = 1 << 8,
 }
 
 /// <summary>
@@ -307,6 +312,11 @@ internal static class ChatMessageBubbleState
         if (vm.HasReactions)
         {
             state |= ChatBubbleVisualState.HasReactions;
+        }
+
+        if (vm.IsDirectMessage)
+        {
+            state |= ChatBubbleVisualState.DirectMessage;
         }
 
         return state;

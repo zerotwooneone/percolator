@@ -936,6 +936,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             }
 
             model.ShowAuthorHeader = showHeader;
+            model.IsDirectMessage = Is1To1Conversation;
         }
     }
 

@@ -98,6 +98,11 @@ public sealed partial class ChatMessageModel : ObservableObject
     /// <summary>True when this message continues the previous sender's group (tight row margin).</summary>
     public bool IsContinuation => !ShowAuthorHeader;
 
+    /// <summary>Direct (1-to-1) conversation — the author-name header is redundant with the
+    /// chat header, so the bubble hides it via the <c>:dm</c> pseudo-class.</summary>
+    [ObservableProperty]
+    private bool _isDirectMessage;
+
     public string DisplayContent => IsTombstone || IsExpired
         ? "This message was deleted"
         : Content;
