@@ -36,24 +36,39 @@ streams). Two candidates survived adversarial verification:
   silently dials `RelayEndpointUri` on a cache miss — so a stale flag skips
   consent and discloses the IP to an unlinked relay. Window is bounded by
   merge/tick cadence (~30s worker-vs-tick skew, longer on stale cards).
-  Check: must the consent gate re-probe cache state at click time (or move
-  into the fetch path) rather than trusting the merge-time flag?
+  **Adjudicated fix (round-3 review):** re-probing once at click time still
+  leaves a window while the user sits in the Save-As dialog. Two-layer fix:
+  (a) re-probe `IsCachedLocally` off-UI-thread at click — uncached gets the
+  consent prompt before picking a path; (b) if consent was skipped, re-check
+  `IsCachedLocally` immediately before `DownloadBlobAsync` and prompt if
+  evicted in the meantime. Airtight alternative (touches PluginSdk): add
+  `bool AllowNetwork = true` to `BlobDownloadRequest` — cache-only calls
+  return `CACHE_MISS` instead of dialing; the UI prompts before retrying
+  with `AllowNetwork = true`.
   Trigger: click a "Save"-labeled card whose blob was evicted after the last
   merge → `DownloadBlobAsync` cache-miss → unlinked relay dial, no prompt.
 - [spec-gap] `source/Percolator.Desktop.Tests/Features/Chats/ChatViewModelFileTransferAndIntroTests.cs:491-590` —
   new `Verify(Times.Once/Never)` calls contradict [VM-010]/[VM-011]
   ("MUST NOT assert internal mock call counts"; §2.3 orders their deletion).
   The `Times.Never` consent/network assertions have no observable-state
-  equivalent — arguably a spec rigidity gap: either replace with in-memory
-  fakes exposing state (`fakeDialog.ShownRequests`), or amend the spec to
-  permit boundary-gate absence assertions. (168 pre-existing `Verify` calls
-  exist repo-wide; precedent is not an exemption.)
-  Check: does the spec need a boundary-gate carve-out, or should these be
-  rewritten against fakes?
+  equivalent. **Adjudicated fix (round-3 review): do NOT amend [VM-010]** —
+  §2.2's sanctioned pattern is in-memory fakes exposing observable state
+  (`fakeDialog.ShownRequests.Should().BeEmpty()`,
+  `fakeBlobs.DownloadRequests.Should().BeEmpty()`), which keeps the security
+  assertions and stays compliant. If migrating the whole fixture off Moq is
+  too much churn for this change, keep the new tests on fakes and track the
+  fixture migration separately. (168 pre-existing `Verify` calls repo-wide;
+  precedent is not an exemption.)
+  Check: rewrite the four new tests against fakes per [VM-010] §2.2.
+
+- [correctness] `source/Percolator.Desktop/Features/Chats/Models/AttachmentFileNames.cs:75` —
+  added back on round-3 adjudication (was overconfidently "disproven"):
+  `BlobId` is `readonly record struct BlobId(string HexDigest)` with no null
+  guard, so `default(BlobId).HexDigest` is `null` (malformed deserialized
+  payloads, fixtures) → `hex.Length` throws NRE. One-line guard:
+  `var hex = attachment.BlobId.HexDigest ?? string.Empty;`
 
 **Disproven (checked and rejected):**
-- `SuggestSaveFileName` `BlobId.HexDigest` null — `MediaAttachmentDto` requires
-  a supplied `BlobId`; no production constructor yields `default`.
 - `_pendingMerge` read-modify-write — `OnMessagesLoaded` only fires on the UI
   context; backward-page merges upsert under `_lock`, so interleaving is benign.
 - `FASymbolIcon` on the action pill — inherits `TextElement.Foreground`
@@ -64,11 +79,13 @@ streams). Two candidates survived adversarial verification:
   matches pre-existing fire-and-forget merge behavior.
 
 **Fix-Order Summary:**
-- Tier 1: the consent TOCTOU — re-probe `IsCachedLocally` at click time or
-  gate inside the fetch path before dialing.
-- Tier 3: the VM-010 spec-gap — decide fake-based asserts vs. spec amendment.
-- Human decision needed: whether `Times.Never` boundary assertions merit a
-  spec carve-out for security gates.
+- Tier 1: the consent TOCTOU — two-layer re-probe (at click + immediately
+  before fetch); airtight variant adds `AllowNetwork` to `BlobDownloadRequest`.
+- Tier 2: the `BlobId.HexDigest` null guard (one line).
+- Tier 3: the VM-010 spec-gap — rewrite the four new tests on in-memory
+  fakes; no spec amendment.
+- Human decision needed: whether to take the PluginSdk `AllowNetwork`
+  change for the airtight consent fix, or stay with the two-layer re-probe.
 
 ---
 
