@@ -496,7 +496,7 @@
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
@@ -509,18 +509,18 @@
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
 
         <!-- Action pill inside the card: accent chip on incoming, translucent chip on
-             outgoing (both cards now render as neutral CardBackground surfaces, so pill
-             text is primary-fill in both directions). TextElement.Foreground overrides the
-             Button theme's ButtonForeground so the label keeps its color per state. -->
+             outgoing (both cards are neutral surfaces, so pill text is primary-fill in
+             both directions). TextElement.Foreground overrides the Button theme's
+             ButtonForeground so the label keeps its color per state. -->
         <Style Selector="^ /template/ ItemsControl#PART_Attachments Button.AttachmentCard Border.ActionPill">
             <Setter Property="BorderThickness" Value="1" />
         </Style>
@@ -550,7 +550,7 @@
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
@@ -563,11 +563,11 @@
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         </Style>
         <Style Selector="^:incoming /template/ TextBlock.ReplyQuoteAuthor">
