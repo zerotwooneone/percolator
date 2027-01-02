@@ -25,26 +25,11 @@ namespace Percolator.Desktop.Tests.Views;
 [NonParallelizable]
 public sealed class ViewRealizationSmokeTests
 {
-    /// <summary>
-    /// Entry point for <see cref="HeadlessUnitTestSession.StartNew"/>: a windowing-capable
-    /// headless session is required — the assembly-level SetupWithoutStarting bootstrap
-    /// registers no IWindowingPlatform.
-    /// </summary>
-    private sealed class TestAppBuilder
-    {
-        public static AppBuilder BuildAvaloniaApp() =>
-            AppBuilder.Configure<App>()
-                .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
-    }
-
-    private HeadlessUnitTestSession _session = null!;
-
-    [OneTimeSetUp]
-    public void StartSession() =>
-        _session = HeadlessUnitTestSession.StartNew(typeof(TestAppBuilder));
-
-    [OneTimeTearDown]
-    public void StopSession() => _session.Dispose();
+    // Shared per-assembly session (single dispatcher thread) — see HeadlessTestAppBuilder.
+    // Never disposed: other fixtures reuse it, so it isn't cached in a field either
+    // (NUnit1032 would force a Dispose that would kill the shared session).
+    private static HeadlessUnitTestSession Session => HeadlessUnitTestSession
+        .GetOrStartForAssembly(typeof(HeadlessTestAppBuilder).Assembly);
 
     private static IEnumerable<TestCaseData> ViewCases()
     {
@@ -58,14 +43,18 @@ public sealed class ViewRealizationSmokeTests
     }
 
     [TestCaseSource(nameof(ViewCases))]
-    public void View_Realizes_And_Lays_Out_In_Dark_And_Light(Func<Control> factory)
+    public async Task View_Realizes_And_Lays_Out_In_Dark_And_Light(Func<Control> factory)
     {
-        _session.Dispatch(() =>
+        // Dispatch returns a Task that carries dispatcher-thread exceptions — awaiting it
+        // is what makes theme-build failures and assertions observable.
+        await Session.Dispatch(() =>
         {
-            var window = new Window { Width = 800, Height = 600 };
+            var control = factory();
+            // Dialogs are Windows themselves — they cannot be nested as content of
+            // another Window ("already has a visual parent TopLevelHost").
+            var window = control as Window ?? new Window { Width = 800, Height = 600, Content = control };
             try
             {
-                window.Content = factory();
                 window.Show();
 
                 foreach (var variant in new[] { ThemeVariant.Dark, ThemeVariant.Light })

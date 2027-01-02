@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 
 namespace Percolator.Desktop.Common.Controls;
 
@@ -39,10 +40,10 @@ public partial class PeerAvatar : UserControl
     public static readonly DirectProperty<PeerAvatar, double> PresenceDotSizeProperty =
         AvaloniaProperty.RegisterDirect<PeerAvatar, double>(nameof(PresenceDotSize), o => o.PresenceDotSize);
 
-    private static readonly IBrush OnlineBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50)); // Green
-    private static readonly IBrush DirectBrush = new SolidColorBrush(Color.FromRgb(0x00, 0xBC, 0xD4)); // Cyan
-    private static readonly IBrush RelayedBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x98, 0x00)); // Orange
-    private static readonly IBrush OfflineBrush = new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E)); // Grey
+    private static readonly IBrush OnlineBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50)); // Green
+    private static readonly IBrush DirectBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x00, 0xBC, 0xD4)); // Cyan
+    private static readonly IBrush RelayedBrush = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0x98, 0x00)); // Orange
+    private static readonly IBrush OfflineBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E)); // Grey
 
     private string _initials = "?";
     private IBrush _presenceBrush = OfflineBrush;

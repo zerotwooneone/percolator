@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Percolator.Desktop.Common.Controls;
 using Percolator.Desktop.Features.Chats.Models;
 
@@ -78,7 +79,7 @@ public sealed class DeliveryStatusToBrushConverter : IValueConverter, IMultiValu
 {
     public static readonly DeliveryStatusToBrushConverter Instance = new();
 
-    private static readonly IBrush DimmedOnAccent = new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
+    private static readonly IBrush DimmedOnAccent = new ImmutableSolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
 
     public object? Convert(IList<object?> values, Type targetType, object? parameter, CultureInfo culture) =>
         Convert(values.Count > 0 ? values[0] : null, targetType, parameter, culture);
