@@ -401,6 +401,23 @@ public sealed class AppHostPipelineTests
     }
 
     [Test]
+    public async Task ProcessInboundAsync_UndecryptableFromUnknownSender_SuppressesDecryptionErrorReceipt()
+    {
+        // Arrange: no contact, no shared group — a forgotten/unknown peer gets silence
+        // (forgotten-peer pin: nothing on A auto-heals a purged relationship).
+        var (aliceSessionForSending, _) = CreateSessionPair();
+        var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "probe"u8.ToArray());
+
+        // Act
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SESSION_NOT_FOUND");
+        _receiptSender.SendCount.Should().Be(0);
+    }
+
+    [Test]
     public async Task ProcessInboundAsync_UndecryptableFromPendingApprovalContact_SuppressesDecryptionErrorReceipt()
     {
         // Arrange: consent-staged contact may not probe liveness via error receipts.

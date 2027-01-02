@@ -40,6 +40,14 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         (await bob.GetPeerContactAsync(alice.IdentityId).ConfigureAwait(false))!.State
             .Should().Be(ContactState.Active, "B's contact is untouched by A's forget");
 
+        // Post-forget silence pin: B's message to A drops with zero receipt — a
+        // forgotten peer can neither probe A's liveness nor auto-heal the pair.
+        await bob.SendChatAsync(aliceBob.ChannelFor(bob), "post-forget-probe").ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await alice.AssertPeerForgottenAsync(bob.IdentityId, relay.RelayIdentityId).ConfigureAwait(false);
+        (await alice.GetPendingHandshakeCountAsync(bob.IdentityId).ConfigureAwait(false))
+            .Should().Be(0, "a forgotten sender's traffic stages nothing");
+
         // === Phase 3: A re-handshakes — THE REPRO ===
         // Inline steps — NOT ConnectViaInviteUrlAsync: its unconditional
         // ShareProfileOrCapabilityAsync (DirectChatScenarioDriver.cs:91) masks the defect.
