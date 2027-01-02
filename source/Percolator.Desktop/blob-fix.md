@@ -72,6 +72,51 @@ streams). Two candidates survived adversarial verification:
 
 ---
 
+## Review round 2 — independent review (all items verified, pending fix)
+
+### Must-fix bugs
+
+1. **Outgoing sub-cards still have contrast & pressed-state bugs**
+   (`ChatMessageBubble.axaml` ~L494-L558):
+   - `Button#PART_ReplyQuote` never sets `TextElement.Foreground` on the
+     button — `ReplyPreview.Snippet` inherits FluentAvalonia's light
+     `ButtonForeground` on the accent bubble (only the author class is styled).
+   - The `:pointerover`/`:pressed` `ContentPresenter` rules set `Background`
+     only; the FA Button theme flips `Foreground` to
+     `ButtonForegroundPointerOver`/`ButtonForegroundPressed` → light-on-accent
+     on outgoing for both `AttachmentCard` and `ReplyQuote`. Add
+     `TextElement.Foreground`/`Foreground` setters to those rules.
+   - `:outgoing` `AttachmentCard` still uses the ~6% `SubtleFillColorSecondaryBrush`
+     wash, and `:pressed` uses `SubtleFillColorDisabledBrush` — **transparent**
+     in WinUI tokens, so pressing erases the surface. Consider
+     `CardBackgroundFillColorDefaultBrush` + `TextFillColorPrimaryBrush` (an
+     opaque neutral card on the accent bubble) plus a visible pressed brush.
+2. **Save-As forces `.bin` on documents with unmapped extensions**
+   (`ChatViewModel.cs` ~L1445): `ExtensionFor(MimeType)` → `.bin` for
+   `text/csv`, `application/json`, `application/octet-stream`, etc., so the
+   `File (*.bin)` choice makes Windows append `.bin` over the real
+   extension when the user renames. Fix: prefer
+   `Path.GetExtension(attachment.SuggestedFileName)` when non-empty; fall
+   back to `ExtensionFor` only when the suggested name has no extension.
+3. **`ExtensionFor`/`TypeLabel` are case-sensitive and ignore MIME params**
+   (`AttachmentFileNames.cs` ~L22-L60): `"IMAGE/PNG"` or
+   `"text/plain; charset=utf-8"` miss the switch arms → `.bin`/`"File"`.
+   Fix: normalize first — strip `;` parameters, `Trim().ToLowerInvariant()`
+   (matching `MediaMetadataSanitizer.Normalize` ~L53-60).
+
+### Minor / spec & cross-platform
+
+4. **`[STYLE-007]` violation:** `Border.ActionPill` hardcodes
+   `CornerRadius="10"` (`ChatMessageBubble.axaml` ~L156) — use
+   `{StaticResource PillCornerRadius}` (exists, `Spacing.axaml:9`, = 10).
+5. **Cross-platform invalid-char gap:** `ChatMediaService.cs` uses
+   `Path.GetInvalidFileNameChars()`, which returns only `['\0','/']` on
+   Linux/macOS — an explicit cross-platform array
+   (`< > : " \ | ? *` + control chars) gives identical sanitization on all
+   hosts.
+
+---
+
 ## Follow-on improvements (candidate tickets — ordered by impact)
 
 Ranked highest-impact / closest-to-Signal-parity first. Groom into the plan
