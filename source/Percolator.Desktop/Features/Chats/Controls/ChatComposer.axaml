@@ -138,7 +138,6 @@
                                     Spacing="8"
                                     HorizontalAlignment="Right">
                             <Button Content="Cancel"
-                                    Classes="subtle"
                                     Padding="10,4"
                                     Command="{Binding DismissP2pDisclosureCommand}" />
                             <Button Content="I Understand &amp; Connect Directly"

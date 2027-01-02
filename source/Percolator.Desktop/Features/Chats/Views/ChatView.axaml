@@ -68,7 +68,6 @@
 
                     <!-- Introduce Contact (direct conversations only) -->
                     <Button Content="🤝 Introduce"
-                            Classes="subtle"
                             FontSize="12"
                             Padding="8,4"
                             IsVisible="{Binding Is1To1Conversation}"
@@ -136,7 +135,6 @@
                             Padding="12,4"
                             Command="{Binding AllowPendingIntroductionCommand}" />
                     <Button Content="Decline"
-                            Classes="subtle"
                             Padding="12,4"
                             Command="{Binding DeclinePendingIntroductionCommand}" />
                 </StackPanel>
@@ -191,25 +189,21 @@
                                             IsVisible="{Binding IsPendingConsent}"
                                             Command="{Binding AcceptCommand}" />
                                     <Button Content="Decline"
-                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsPendingConsent}"
                                             Command="{Binding CancelCommand}" />
                                     <Button Content="Stop Seeding"
-                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsSeeding}"
                                             Command="{Binding StopSeedingCommand}" />
                                     <Button Content="Pause"
-                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsInFlight}"
                                             Command="{Binding PauseCommand}" />
                                     <Button Content="Cancel"
-                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsInFlight}"
@@ -221,7 +215,6 @@
                                             IsVisible="{Binding IsPaused}"
                                             Command="{Binding ResumeCommand}" />
                                     <Button Content="Cancel"
-                                            Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsPaused}"

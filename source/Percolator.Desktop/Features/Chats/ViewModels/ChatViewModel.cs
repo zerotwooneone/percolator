@@ -102,6 +102,13 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly ChatReloadCoordinator _reloadCoordinator;
     private readonly object _lock = new();
 
+    /// <summary>
+    /// Serializes async merge entry — attachment cache flags need an off-UI-thread pass
+    /// (<see cref="IBlobStorageService.IsCachedLocally"/> is sync-over-async chunk-store
+    /// I/O), and consecutive MessagesLoaded emissions must apply in order.
+    /// </summary>
+    private Task _pendingMerge = Task.CompletedTask;
+
     private readonly ObservableList<IChatTranscriptItem> _transcriptRows = new();
 
     /// <summary>Unread count captured at conversation open, before mark-read clears it.</summary>
@@ -539,11 +546,12 @@ public sealed partial class ChatViewModel : ViewModelBase
             var page = await OffUiThread.RunAsync(
                     t => _queryService.GetMessagesAsync(_channelId, cursor, BackwardPageSize, nowMs, t))
                 .ConfigureAwait(true);
+            var cacheFlags = await ResolveAttachmentCacheFlagsAsync(page).ConfigureAwait(true);
 
             HasOlderMessages = page.Count >= BackwardPageSize;
             if (page.Count > 0)
             {
-                MergeReadModels(page);
+                MergeReadModels(page, cacheFlags);
             }
         }
         catch (Exception ex)
@@ -560,6 +568,39 @@ public sealed partial class ChatViewModel : ViewModelBase
     private void OnMessagesLoaded(IReadOnlyList<ChatMessageReadModel> readModels)
     {
         _ = RefreshTransfersAndPendingIntroductionsAsync();
+        var previous = _pendingMerge;
+        _pendingMerge = MergeAfterAsync(previous, readModels);
+    }
+
+    // Await-chaining (vs ContinueWith) keeps the merge synchronous when the flag
+    // resolution completes inline — and serializes consecutive emissions in
+    // production ordering.
+    private async Task MergeAfterAsync(Task previous, IReadOnlyList<ChatMessageReadModel> readModels)
+    {
+        try
+        {
+            await previous.ConfigureAwait(true);
+        }
+        catch
+        {
+            // A faulted antecedent must not wedge the merge chain.
+        }
+
+        await ResolveAttachmentCacheFlagsAndMergeAsync(readModels).ConfigureAwait(true);
+    }
+
+    private async Task ResolveAttachmentCacheFlagsAndMergeAsync(IReadOnlyList<ChatMessageReadModel> readModels)
+    {
+        IReadOnlyDictionary<BlobId, bool> cacheFlags;
+        try
+        {
+            cacheFlags = await ResolveAttachmentCacheFlagsAsync(readModels).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Attachment cache-flag resolution failed for channel {ChannelId}", _channelId);
+            cacheFlags = new Dictionary<BlobId, bool>(0);
+        }
 
         // Head-window eviction: rows dropped from the newest snapshot (tombstone sweep,
         // history clear) leave; backward-paginated rows live outside the window.
@@ -584,19 +625,47 @@ public sealed partial class ChatViewModel : ViewModelBase
             // A short head-window page means the channel's history is fully loaded —
             // default-off until a full page proves older messages may exist.
             HasOlderMessages = readModels.Count >= ChatReloadCoordinator.DefaultPageSize;
-            MergeReadModelsLocked(readModels);
+            MergeReadModelsLocked(readModels, cacheFlags);
             AnchorUnreadDivider();
             RecomputeAuthorHeaders();
             SyncTranscriptRows();
         }
     }
 
+    /// <summary>
+    /// Resolves per-blob local-cache presence off the UI thread — IsCachedLocally is
+    /// sync-over-async chunk-store I/O and must not run inside the UI-thread merge loop.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<BlobId, bool>> ResolveAttachmentCacheFlagsAsync(
+        IReadOnlyList<ChatMessageReadModel> readModels)
+    {
+        var blobIds = readModels
+            .SelectMany(m => m.Attachments)
+            .Select(a => a.BlobId)
+            .Distinct()
+            .ToArray();
+        if (blobIds.Length == 0)
+        {
+            return new Dictionary<BlobId, bool>(0);
+        }
+
+        return await OffUiThread.RunCpuAsync(() =>
+        {
+            var flags = new Dictionary<BlobId, bool>(blobIds.Length);
+            foreach (var id in blobIds)
+            {
+                flags[id] = _blobStorage.IsCachedLocally(id);
+            }
+            return flags;
+        }).ConfigureAwait(true);
+    }
+
     /// <summary>Merges a non-head page (backward pagination): upsert + sorted-insert only.</summary>
-    private void MergeReadModels(IReadOnlyList<ChatMessageReadModel> readModels)
+    private void MergeReadModels(IReadOnlyList<ChatMessageReadModel> readModels, IReadOnlyDictionary<BlobId, bool> cacheFlags)
     {
         lock (_lock)
         {
-            MergeReadModelsLocked(readModels);
+            MergeReadModelsLocked(readModels, cacheFlags);
             AnchorUnreadDivider();
             RecomputeAuthorHeaders();
             SyncTranscriptRows();
@@ -605,7 +674,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     /// <summary>Upserts read models into <see cref="_messagesList"/>, keeping
     /// (OrderingTimestampUtc, Id) sorted order for delayed/decrypted deliveries.</summary>
-    private void MergeReadModelsLocked(IReadOnlyList<ChatMessageReadModel> readModels)
+    private void MergeReadModelsLocked(IReadOnlyList<ChatMessageReadModel> readModels, IReadOnlyDictionary<BlobId, bool> cacheFlags)
     {
         var currentPersona = _currentPersonaService.CurrentPersona;
         var myId = currentPersona?.IdentityId ?? default;
@@ -638,7 +707,10 @@ public sealed partial class ChatViewModel : ViewModelBase
                 .Select(a => a.FileName ?? string.Empty)
                 .ToList();
             var attachments = readModel.Attachments
-                .Select(a => new ChatAttachmentModel(a))
+                .Select(a => new ChatAttachmentModel(
+                    a,
+                    cacheFlags.TryGetValue(a.BlobId, out var cached) && cached,
+                    timestampUtc))
                 .ToList();
 
             DateTimeOffset? expiresAtUtc = readModel.ExpiresAtUnixMs.HasValue
@@ -1353,23 +1425,41 @@ public sealed partial class ChatViewModel : ViewModelBase
         var blob = attachment.Attachment.OutOfBandReference;
         var inline = attachment.Attachment.InlineBytes;
 
-        if (blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
-            && !IsLinkedRelayUri(blob.RelayEndpointUri))
+        // The consent prompt applies only to unlinked relays; IsCachedLocally is a
+        // merge-time snapshot, so re-probe at click time — DownloadBlobAsync silently
+        // falls back to network on a cache miss [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
+        var isUnlinkedRelay = blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
+            && !IsLinkedRelayUri(blob.RelayEndpointUri);
+        var consentGranted = false;
+
+        if (isUnlinkedRelay)
         {
-            var result = await _dialogService.ShowAsync(new DialogRequest(
-                "External Relay Attachment",
-                $"Download {attachment.FileName} from unlinked Relay '{blob.RelayEndpointUri}'? Connecting discloses your IP address to that Relay.",
-                "Download",
-                "Skip")).ConfigureAwait(true);
-            if (result != DialogResult.Primary)
+            var cachedNow = await OffUiThread.RunCpuAsync(
+                    () => _blobStorage.IsCachedLocally(blob!.Id))
+                .ConfigureAwait(true);
+            if (!cachedNow)
             {
-                return;
+                consentGranted = await ShowRelayConsentAsync(attachment, blob!.RelayEndpointUri!)
+                    .ConfigureAwait(true);
+                if (!consentGranted)
+                {
+                    return;
+                }
             }
         }
 
-        var folder = await _filePickerService
-            .PickFolderAsync($"Save {attachment.FileName} to").ConfigureAwait(true);
-        if (string.IsNullOrEmpty(folder))
+        var extension = Path.GetExtension(attachment.SuggestedFileName);
+        if (string.IsNullOrEmpty(extension))
+        {
+            extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
+        }
+        var savedPath = await _filePickerService.SaveFileAsync(
+                $"Save {attachment.DisplayName}",
+                attachment.SuggestedFileName,
+                extension,
+                AttachmentFileNames.TypeLabel(attachment.MimeType))
+            .ConfigureAwait(true);
+        if (string.IsNullOrEmpty(savedPath))
         {
             return;
         }
@@ -1379,6 +1469,25 @@ public sealed partial class ChatViewModel : ViewModelBase
             Stream content;
             if (blob is not null)
             {
+                // Eviction can occur while the Save-As dialog is open; if consent was
+                // skipped because the blob was cached at click time, re-verify before
+                // any fetch can dial the unlinked relay.
+                if (isUnlinkedRelay && !consentGranted)
+                {
+                    var stillCached = await OffUiThread.RunCpuAsync(
+                            () => _blobStorage.IsCachedLocally(blob.Id))
+                        .ConfigureAwait(true);
+                    if (!stillCached)
+                    {
+                        consentGranted = await ShowRelayConsentAsync(attachment, blob.RelayEndpointUri!)
+                            .ConfigureAwait(true);
+                        if (!consentGranted)
+                        {
+                            return;
+                        }
+                    }
+                }
+
                 var download = await OffUiThread.RunAsync(
                         t => _blobStorage.DownloadBlobAsync(
                             new BlobDownloadRequest(blob, _remotePeerId), ct: t).AsTask())
@@ -1386,8 +1495,8 @@ public sealed partial class ChatViewModel : ViewModelBase
                 if (download.IsFailure)
                 {
                     _logger.LogWarning("Attachment download failed for {FileName}: {Error}",
-                        attachment.FileName, download.Error.Description);
-                    _toastService.Show($"Could not download {attachment.FileName}", ToastKind.Error);
+                        attachment.DisplayName, download.Error.Description);
+                    _toastService.Show($"Could not download {attachment.DisplayName}", ToastKind.Error);
                     return;
                 }
 
@@ -1399,27 +1508,44 @@ public sealed partial class ChatViewModel : ViewModelBase
             }
             else
             {
-                _toastService.Show($"{attachment.FileName} has no downloadable content", ToastKind.Warning);
+                _toastService.Show($"{attachment.DisplayName} has no downloadable content", ToastKind.Warning);
                 return;
             }
 
             await using (content)
             {
-                var path = Path.Combine(folder, attachment.FileName);
                 await OffUiThread.RunAsync(async t =>
                 {
-                    await using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await using var file = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None);
                     await content.CopyToAsync(file, t).ConfigureAwait(false);
                 }).ConfigureAwait(true);
             }
 
-            _toastService.Show($"Saved {attachment.FileName}", ToastKind.Success);
+            // The blob is now local — flip the action pill from Download to Save.
+            msgVm.Model.Attachments = msgVm.Model.Attachments
+                .Select(a => a.Attachment.BlobId == attachment.Attachment.BlobId
+                    ? a with { IsCachedLocally = true }
+                    : a)
+                .ToList();
+
+            _toastService.Show($"Saved {Path.GetFileName(savedPath)}", ToastKind.Success);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Attachment download failed for {FileName}", attachment.FileName);
-            _toastService.Show($"Could not download {attachment.FileName}", ToastKind.Error);
+            _logger.LogWarning(ex, "Attachment download failed for {FileName}", attachment.DisplayName);
+            _toastService.Show($"Could not download {attachment.DisplayName}", ToastKind.Error);
         }
+    }
+
+    /// <summary>Prompts for IP-disclosure consent before dialing an unlinked relay.</summary>
+    private async Task<bool> ShowRelayConsentAsync(ChatAttachmentModel attachment, string relayEndpointUri)
+    {
+        var result = await _dialogService.ShowAsync(new DialogRequest(
+            "External Relay Attachment",
+            $"Download {attachment.DisplayName} from unlinked Relay '{relayEndpointUri}'? Connecting discloses your IP address to that Relay.",
+            "Download",
+            "Skip")).ConfigureAwait(true);
+        return result == DialogResult.Primary;
     }
 
     /// <summary>True when the blob endpoint matches a relay this persona is already linked to.</summary>

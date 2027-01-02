@@ -31,9 +31,27 @@ public sealed record LinkPreviewModel(
 /// Attachment card model: the wire DTO plus display helpers for the
 /// click-to-download card.
 /// </summary>
-public sealed record ChatAttachmentModel(MediaAttachmentDto Attachment)
+public sealed record ChatAttachmentModel(
+    MediaAttachmentDto Attachment,
+    bool IsCachedLocally = false,
+    DateTimeOffset MessageTimestampUtc = default)
 {
-    public string FileName => Attachment.FileName ?? "attachment";
+    /// <summary>
+    /// Bubble card label: the sanitized sender filename, or a type-based label
+    /// ("Image (PNG)") when the filename was stripped for privacy.
+    /// </summary>
+    public string DisplayName =>
+        AttachmentFileNames.SanitizedFileName(Attachment)
+        ?? AttachmentFileNames.TypeLabel(Attachment.ContentType);
+
+    /// <summary>
+    /// Filename pre-filled into the Save-As dialog: the sanitized sender filename, or a
+    /// generated percolator-YYYY-MM-DD-HHMMSS-&lt;blobhex&gt;.&lt;ext&gt; name built from
+    /// <see cref="MessageTimestampUtc"/> — always carries an extension, always unique per blob.
+    /// </summary>
+    public string SuggestedFileName =>
+        AttachmentFileNames.SuggestSaveFileName(Attachment, MessageTimestampUtc);
+
     public string MimeType => Attachment.ContentType;
     public long SizeBytes => Attachment.ByteSize;
 
@@ -46,6 +64,15 @@ public sealed record ChatAttachmentModel(MediaAttachmentDto Attachment)
 
     /// <summary>True when the payload requires an out-of-band blob fetch (vs. inline bytes).</summary>
     public bool RequiresDownload => Attachment.OutOfBandReference is not null;
+
+    /// <summary>
+    /// Action-pill label: "Save" when the bytes are already local (inline payload or a
+    /// previously downloaded blob), "Download" when a network fetch is required.
+    /// </summary>
+    public string ActionText => RequiresDownload && !IsCachedLocally ? "Download" : "Save";
+
+    /// <summary>True when the action pill saves local content (inline bytes or a cached blob).</summary>
+    public bool IsSaveAction => !RequiresDownload || IsCachedLocally;
 }
 
 /// <summary>

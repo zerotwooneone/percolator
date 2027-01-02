@@ -214,6 +214,56 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
+    public async Task HandleInboundAsync_MessageWithHostileAttachmentFileNames_SanitizesOnIngest()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var msgId = PayloadId.New();
+        var attachments = new MediaAttachmentDto[]
+        {
+            new(new BlobId(new string('a', 64)), "CON.txt", "text/plain", 10, null, null, null, null),
+            new(new BlobId(new string('b', 64)), "photo.jpg", "image/jpeg", 10, null, null, null, null),
+            new(new BlobId(new string('c', 64)), "notes.txt", "text/plain", 10, null, null, null, null),
+        };
+        var msgDto = new ChatMessageDto(
+            msgId,
+            channel.Id,
+            _timeProvider.UtcNowUnixMs,
+            "attachments from remote peer",
+            Array.Empty<MentionDto>(),
+            null,
+            null,
+            attachments,
+            null);
+
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.Message,
+            _serializer.Serialize(msgDto),
+            new byte[128]);
+        var rawPayload = _serializer.Serialize(envelope);
+
+        var context = new InboundPayloadContext(
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            rawPayload,
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+        var record = await _chatRepo.GetByIdAsync(msgId);
+        record.Should().NotBeNull();
+        record!.Attachments.Should().HaveCount(3);
+        record.Attachments[0].FileName.Should().BeNull("reserved device names collapse to null on ingest");
+        record.Attachments[1].FileName.Should().BeNull("media filenames are stripped for privacy");
+        record.Attachments[2].FileName.Should().Be("notes.txt");
+    }
+
+    [Test]
     public async Task HandleInboundAsync_UnknownGroupMessage_BuffersInUnknownGroupCacheUntilJoined()
     {
         var unknownGroupId = ChannelId.New();

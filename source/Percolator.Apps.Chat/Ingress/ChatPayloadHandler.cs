@@ -488,6 +488,17 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         for (var index = 0; index < attachments.Count; index++)
         {
             var attachment = attachments[index];
+
+            // Inbound filename sanitization (defense in depth — outbound already strips
+            // media names): traversal segments, control chars, reserved device names,
+            // and trailing dots/spaces collapse to null so the UI falls back to a
+            // generated display/save name.
+            var sanitizedName = ChatMediaService.SanitizeMediaFileName(attachment.FileName, attachment.ContentType);
+            if (!string.Equals(sanitizedName, attachment.FileName, StringComparison.Ordinal))
+            {
+                attachment = attachment with { FileName = sanitizedName };
+            }
+
             var endpointUri = attachment.OutOfBandReference?.RelayEndpointUri;
             if (string.IsNullOrWhiteSpace(endpointUri))
             {
