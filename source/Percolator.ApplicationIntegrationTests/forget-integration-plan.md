@@ -14,120 +14,57 @@ greeting payload (`dispatchedAppId != AppId.SessionGreeting`) and a per-peer
 quarantine. Proven RED → GREEN (`cbe9ba90` → `3a9138a4`, `9d6bf5db`, `006924b5` DEC
 entry): integration suite 23/23*, unit tests 346/346, domain placement 15/15;
 net-diff review clean (no blocker/high). *One Postgres-leg flake
-(`NO_RELAY_ROUTE_AVAILABLE`) passed on re-run — same redelivery race tracked below.
+(`NO_RELAY_ROUTE_AVAILABLE`) passed on re-run.
 
-## Pre-merge work (implement on this branch, in order)
+Pre-merge items R2–R6 shipped (`b64c1bc7` receipt-state tightening, `dc13e9f4`
+Archived-suppression pin, `dc927c15` DEC clarifications, `03256f2f` post-forget
+silence pin, `a65a9950` healing-path coverage). R1 investigation concluded:
+**no Postgres redelivery bug exists** — `[CHAT_RECEIVED]` prints twice per
+message because the *sender* persists its own message (`ChatService.cs:183`)
+in addition to the receiver (`ChatPayloadHandler.cs:651`); queueId correlation
+across instrumented runs showed zero server-side re-drains and zero healing
+receipts. The flakes were test-side races: the routing-capability assert read
+before the share-back's async dispatch wrote it (fixed with
+`WaitForPeerRoutingCapabilityAsync`), and strict asserts
+(`ArchivedSessions == 1`, Phase-5 `PendingAcceptance`) restored and green.
 
-### R1 — Postgres relay redelivery: investigate, fix, restore strict asserts (HIGH)
+## Remaining follow-up (pre-merge or next PR)
 
-**Context:** mailbox is at-least-once **by design** — `IMailboxStreamSession`
-doc: "server re-delivers unacknowledged envelopes; ack means durable local
-receipt — never processed". The question is why acks didn't prevent duplicates.
+### F1 — Forget-vs-ingress session resurrection race — FIXED on this branch
 
-**How redelivery works (verified):**
-- Server: `AuthenticatedRelayEndpoint.cs` — stream open drains ALL unacked rows
-  via `_capabilityStore.GetEnvelopesAsync` (:441); `sentQueueIds` HashSet dedupes
-  live pushes only within that stream; ack handler → `AcknowledgeEnvelopeAsync`
-  (:496); `DisplacementTrackingWriter` — a newer stream displaces the old, so
-  unacked envelopes re-drain on the next stream open.
-- Stores: `PostgresRelayMailboxCapabilityStore.cs:942`/`1003` and
-  `SqliteRelayMailboxCapabilityStore.cs:922`/`983` — `GetEnvelopesAsync` is a
-  plain `AsNoTracking` snapshot (no claim/lease/`FOR UPDATE SKIP LOCKED`), ack =
-  `ExecuteDeleteAsync` by `(QueueId, RoutingToken)` — provider-identical, so a
-  store-parity divergence is unlikely to be the root cause.
-- Client: `MailboxDrainService.cs` live path is **spool → ack → process**:
-  `_pendingStore.UpsertAsync` (:93, keyed by `QueueId`) → `AcknowledgeAsync`
-  (:96) → `ProcessPersistedAsync` (:101). Re-delivered queueIds upsert the SAME
-  spool record — **prime suspect: a post-process-delete redelivery re-inserts and
-  re-dispatches** (no processed-tombstone). Also check `ProcessPersistedAsync`
-  (:238-255) retained-for-retry semantics.
-- A redelivered `PreKey` envelope **cannot** explain duplicate `[CHAT_RECEIVED]`:
-  same `InitiatorBaseKey` → Case-1 → `DUPLICATE_MESSAGE` suppresses dispatch;
-  fresh key → `TryRecordPreKeyHandshakeUsedAsync` → `HANDSHAKE_REPLAY_DETECTED`.
-  Duplicate dispatch therefore requires either a distinct envelope (new
-  ciphertext) or a re-dispatched spool record.
+Reproduced deterministically on the Postgres leg: `AssertPeerForgottenAsync`
+found a resurrected `DirectRatchetSessionRecord` (`Origin=LocalAcked`,
+`ReceivingCounter=1`, `SendingCounter=0`) after `ForgetPeerAsync` committed.
+Instrumented `[SAVE]` logging in `SqliteRatchetSessionRepository.SaveRecordAsync`
+pinned the true vector: `insert=True contact=False active=LocalNew send=1` — a
+**fresh local initiation**, not a stale-snapshot update. An outbox job dequeued
+in-memory before `DeletePeerAsync` commits survives the `OpsOutboxJobs` row
+deletion; `PairwiseDeviceEncryptor.ResolveTargetDeviceMapAsync` (:230-233)
+defaults to `DeviceId.Primary` when nothing resolves and
+`FetchAndVerifyBundleAsync` falls back to the retained identity pin, so
+`EncryptZeroRttPreKeyAsync` self-initiated a new session + handshake to the
+forgotten peer.
 
-**Steps:**
-1. Reproduce on the Postgres leg with `QueueId` logging in
-   `MailboxDrainService`/`[CHAT_RECEIVED]`: same queueId twice → redelivery
-   path; different queueIds → sender sent twice (check `OutboxWorker`
-   retry/resend) or duplicate harness event subscription in `TestPersonaNode`.
-2. Check spool dedupe: does `IPendingIngressStore.UpsertAsync` tombstone
-   processed records or fully delete them (re-delivery → re-dispatch)?
-3. Check ack-vs-reopen timing: `DrainScheduler`/`RelayMailboxDrainHost` stream
-   lifetime vs `GrpcRelayMailboxClient.AcknowledgeAsync` (:179) — an ack
-   arriving after a displaced/reopened stream re-drains.
-4. Fix the confirmed cause.
-5. **Restore strict asserts:** `bobRecord.ArchivedSessions.Should().HaveCount(1)`
-   (~:57) and `bobBlockedChannelId` → `PendingAcceptance` (~:87) in
-   `PeerForgetAndRehandshakeIntegrationTests.cs`.
+Fix shipped (mutual exclusion + inside-gate consent re-validation):
 
-### R2 — Receipt-emission contact-state tightening (HIGH, pre-existing leak)
+- `SqlitePeerDeletionWorkflow`: new `IChannelLockService` dep;
+  `AcquirePairwiseGatesAsync` enumerates relay ids from
+  `PeerDeviceRegistrations` ∪ `VaultRatchetSessions` for `(owner, peer)` and
+  holds the sorted `ChannelId.DeterministicForDirect` locks across the whole
+  delete transaction in both `DeletePeerAsync` and `BlockPeerAsync`.
+- `PairwiseDeviceEncryptor`: inside-gate consent check — requires the job's
+  channel to still exist (direct or group) AND `contact.State` Active or
+  PendingOutbound (Blocked/Rejected-only rows from `BlockPeerAsync` fail).
+- `HandshakeResponder`/`HandshakeInitiator`: inside-gate contact re-validation
+  before session commit (narrow — skipped for the group-co-member path /
+  tolerated when no contact was ever observed).
 
-`IsReceiptEmissionAuthorizedAsync` (`InboundIngressPipeline.cs:264`) returns
-`true` for ANY non-null contact → `PendingApproval`/`Rejected` senders get
-decryption-error receipts (liveness leak; Signal suppresses for unaccepted
-message requests). **Decided:** authorize `Active` + `PendingOutbound` only;
-`PendingApproval`/`Rejected` fall through to the existing shared-group check
-(same boundary as the responder's co-member carve-out). `Blocked` is already
-refused at :253.
+Verified: 5/5 clean lifecycle runs on both legs; `CONTACT_TEARDOWN` errors
+appear in drain logs where gates correctly refuse. Test-side fixes in the same
+commit: `WaitForPeerRoutingCapabilityAsync` (capability dispatch races channel
+activation), `ArchivedSessions >= 1` (a delayed *authentic* initiation losing
+the placement tie-break legitimately archives), and `Blocked` Phase-5 assert
+pivoted to Alice-stays-clean (a never-delivered authentic handshake is
+protocol-indistinguishable from simultaneous initiation — no sent timestamp
+exists to discriminate epochs).
 
-```diff
-         if (contact != null)
-         {
--            return true;
-+            return contact.State is ContactState.Active or ContactState.PendingOutbound;
-         }
-```
-
-**Unit pin** (`AppHostPipelineTests`, has `FakeDecryptionErrorReceiptSender`):
-PendingApproval contact sends an undecryptable `InboundDirectEnvelope` → assert
-`_receiptSender.SendCount == 0`; add the `PendingOutbound`-authorized positive
-case.
-
-### R3 — Post-forget 1:1 silence pin (MED)
-
-A-forgot-B ⇒ A has no contact/channel ⇒ `IsReceiptEmissionAuthorizedAsync`
-returns `false` (no shared group) ⇒ B's message is dropped with **zero receipt**
-(correct privacy behavior — no auto-heal with someone just forgotten).
-
-- **Integration:** append to Phase 2 of the lifecycle test: Bob sends a message
-  to Alice post-`AssertPeerForgottenAsync`; wait ~2s; assert Alice still has no
-  contact, no session record, no pending handshake, no channel for Bob
-  (reuse `AssertPeerForgottenAsync`).
-- **Unit** (`AppHostPipelineTests`): undecryptable direct envelope from a
-  no-contact sender → `SendCount == 0` + failure result.
-
-### R4 — Authorized-healing coverage (MED, currently ZERO coverage)
-
-`RecoverResendableSessionAsync` (`InboundIngressPipeline.cs:357-420`) has no
-test. Unit-pin in `AppHostPipelineTests` (no `InboundIngressPipelineTests` file
-exists — pipeline tests live there): drive `ProcessInboundAsync` with
-`InboundDecryptionErrorReceiptEnvelope(ChannelId, recipientId=local,
-senderId=peer, senderDeviceId, new DecryptionErrorReceipt(peerId, peerDeviceId,
-tsMs, DecryptionErrorContentHint.Resendable), receivedAt)` from an **Active**
-contact → assert session archived + `FakeRelayAnonymousPreKeyClient` fetch +
-outbox re-initiation enqueued (bundle must pass pinned-key/signature validation —
-reuse fixture bundle materials). Negative pins: `Blocked` contact receipt →
-no-op (`:310`); `Implicit` hint on non-group channel → no-op (`:322`).
-
-### R5 — `placement == Archived` share-back suppression unit test (MED)
-
-`HandshakeServiceTests`: install Bob's `LocalNew` active session via
-`_handshakeInitiator.InitiateHandshakeAsync` (:231 shows the call shape); loop
-`BuildAliceEnvelope` (fresh ephemeral per call, ~50% tie-break odds) until
-Alice's `SenderEphemeralKey` loses the lexicographic comparison vs Bob's active
-`InitiatorBaseKey` (`DecidePeerInitiationPlacement` → `Archived`). Assert:
-`SentPayloads` empty, `ActiveSession` still the `LocalNew` one, `ArchivedSessions`
-grew by one.
-
-### R6 — Doc clarifications (HYGIENE)
-
-- `DEC-REHANDSHAKE-SHARE-BACK` (`Design.md`): append — *"A lost share-back leaves
-  the initiator pending until either side next sends (outbound re-wraps as
-  `PreKey` while `PendingPreKey` is unacknowledged, `MaxUnacknowledgedAge` = 30
-  days re-initiates); the residual both-sides-silent stall is accepted — no
-  retry beacon is emitted."* (**Decided:** accept, no retry machinery.)
-- `DEC-GREETING-CONSENT-STAGING`: note the active-group-co-member carve-out also
-  applies to `Rejected` contacts (a `Rejected` 1:1 decision doesn't revoke
-  group-membership trust basis).

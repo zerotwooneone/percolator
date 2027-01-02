@@ -319,6 +319,22 @@ public sealed class HandshakeResponder : IHandshakeResponder
         var pairwiseLockId = pairwiseScopedId;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
+            // Re-validate consent inside the gate: peer deletion holds this same lock while
+            // tearing down state, so the contact snapshot taken before the gate can be stale.
+            if (!isGroupCoMemberOnly)
+            {
+                var currentContact = await _contactRepo.GetByPeerIdAsync(
+                    envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
+                if (currentContact == null ||
+                    currentContact.TrustLevel == PeerTrustLevel.Blocked ||
+                    currentContact.State is ContactState.PendingApproval or ContactState.Rejected)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "CONTACT_TEARDOWN",
+                        "Contact was deleted or restaged before handshake processing completed."));
+                }
+            }
+
             var record = await _sessionRepo.GetRecordAsync(
                     envelope.RecipientIdentityId,
                     localDeviceId,

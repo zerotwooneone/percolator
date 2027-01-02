@@ -10,6 +10,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
@@ -103,6 +104,22 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
 
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
+            // Re-validate consent basis inside the gate: an outbox job can outlive peer
+            // deletion or blocking (dequeued into memory before the rows were removed).
+            // With no usable contact and no surviving channel there is no consent basis —
+            // abort rather than re-create session state for a forgotten or blocked peer.
+            var contact = await _contactRepo.GetByPeerIdAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false);
+            var contactUsable = contact != null
+                && contact.TrustLevel != PeerTrustLevel.Blocked
+                && contact.State is ContactState.Active or ContactState.PendingOutbound;
+            if (!contactUsable &&
+                await _channelRepo.GetDirectByIdAsync(job.ChannelId, ct).ConfigureAwait(false) == null &&
+                await _channelRepo.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false) == null)
+            {
+                return DomainResult.Failure(new DomainError(
+                    "CONTACT_TEARDOWN", "Recipient contact/channel was deleted or blocked before this outbox job was encrypted."));
+            }
+
             var targets = await ResolveTargetDeviceMapAsync(job, targetId, ct).ConfigureAwait(false);
             if (targets.Count == 0)
             {

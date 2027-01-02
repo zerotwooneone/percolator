@@ -143,6 +143,7 @@ public static class InfrastructureServiceCollectionExtensions
         });
         services.AddScoped<IHandshakeInitiator, HandshakeInitiator>();
         services.AddScoped<IHandshakeResponder, HandshakeResponder>();
+        services.TryAddScoped<Percolator.PluginSdk.Profiles.IInitialHandshakePayloadProvider, Percolator.Application.Handshake.NullInitialHandshakePayloadProvider>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddScoped<IGroupStateSynchronizer, Percolator.Application.Groups.GroupStateSynchronizer>();
         services.AddSingleton<Percolator.Application.Groups.IGroupReconcileGate, Percolator.Application.Groups.GroupReconcileGate>();

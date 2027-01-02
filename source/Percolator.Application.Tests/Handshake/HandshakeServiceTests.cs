@@ -1427,7 +1427,13 @@ public sealed class HandshakeServiceTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
 
         // Alice initiates -> the active session carries PendingPreKey; the 0-RTT greeting
-        // consumed counter 0 on the sending chain.
+        // consumed counter 0 on the sending chain. Consent basis for the outbox encryptor.
+        await _contactRepo.SaveAsync(new PeerContact(
+            _aliceId,
+            _bobId,
+            ContactNickname.Create("Bob", _bobId),
+            PeerTrustLevel.Tofu,
+            _timeProvider.UtcNow));
         var initResult = await _handshakeInitiator.InitiateHandshakeAsync(
             _aliceId, _aliceDeviceId, _bobId, relayEndpoint, TestRelayIdentityId, bobBundle,
             AppId.Chat, "first"u8.ToArray());

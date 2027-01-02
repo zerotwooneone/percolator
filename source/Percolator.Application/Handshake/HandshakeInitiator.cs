@@ -9,6 +9,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
@@ -233,6 +234,21 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
+            // Re-validate consent inside the gate: peer deletion holds this same lock while
+            // tearing down state, so a contact observed above can be gone already.
+            if (contact != null)
+            {
+                var currentContact = await _contactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
+                if (currentContact == null ||
+                    currentContact.TrustLevel == PeerTrustLevel.Blocked ||
+                    currentContact.State is ContactState.PendingApproval or ContactState.Rejected)
+                {
+                    return DomainResult<DirectRatchetSession>.Failure(new DomainError(
+                        "CONTACT_TEARDOWN",
+                        "Contact was deleted or restaged before initiation committed."));
+                }
+            }
+
             var record = await _sessionRepo.GetRecordAsync(
                     ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false)
                 ?? new DirectRatchetSessionRecord(ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId);

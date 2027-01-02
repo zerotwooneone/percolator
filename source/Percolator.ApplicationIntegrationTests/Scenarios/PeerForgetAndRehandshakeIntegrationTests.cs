@@ -58,13 +58,13 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
         await alice.WaitForContactStateAsync(bob.IdentityId, ContactState.Active, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
 
         // Share-back's observable payload effects:
-        (await alice.GetPeerRoutingCapabilityAsync(bob.IdentityId).ConfigureAwait(false))
+        (await alice.WaitForPeerRoutingCapabilityAsync(bob.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
             .Should().NotBeNull("B's share-back repopulates A's PeerMailboxRouting (UAK/delivery token)");
         var bobRecord = await bob.GetRatchetSessionRecordAsync(alice.IdentityId, relay.RelayIdentityId).ConfigureAwait(false);
         bobRecord!.ActiveSession.Should().NotBeNull();
-        // >= 1: at-least-once relay delivery (Postgres leg) can drive legitimate
-        // Resendable-receipt healing re-initiations, each archiving the prior session.
-        bobRecord.ArchivedSessions.Should().HaveCountGreaterThanOrEqualTo(1, "the pre-forget session is archived");
+        bobRecord.ArchivedSessions.Should().NotBeEmpty(
+            "the pre-forget session is archived, not silently replaced; a delayed pre-forget "
+            + "handshake re-drain may legitimately archive additional sessions");
 
         await aliceBob.SendAndAwaitAsync(alice, "a-after-rehandshake").ConfigureAwait(false);
         await aliceBob.SendAndAwaitAsync(bob, "b-after-rehandshake").ConfigureAwait(false);
@@ -94,10 +94,18 @@ public sealed class PeerForgetAndRehandshakeIntegrationTests
             .Should().Be(0, "a blocked sender stages no pending handshake");
         (await alice.GetPeerContactAsync(bob.IdentityId).ConfigureAwait(false))!.TrustLevel
             .Should().Be(PeerTrustLevel.Blocked);
-        // Bob's channel state is deliberately not asserted: the consent invariant lives on
-        // Alice's side (blocked sender → no staged handshake, no share-back). Ambient
-        // protocol traffic — e.g. a duplicate relay delivery triggering a Resendable-receipt
-        // healing re-initiation — can legitimately activate Bob's pending-outbound channel.
+        // Bob's recreated channel must stay pending UNLESS a delayed-but-authentic
+        // pre-block handshake from Alice re-drains (at-least-once mailbox): a never-
+        // before-delivered initiation is indistinguishable from a genuine simultaneous
+        // initiation and legitimately wins DecidePeerInitiationPlacement — the consent
+        // invariant is on ALICE's side, not Bob's channel state.
+        var bobBlockedStatus = await bob.GetDirectChannelStatusAsync(bobBlockedChannelId).ConfigureAwait(false);
+        (bobBlockedStatus is DirectChannelStatus.PendingAcceptance or DirectChannelStatus.Active)
+            .Should().BeTrue(
+                "a blocked initiator emits no share-back; only a stale pre-block handshake may activate");
+        // The real pin: Alice processed nothing — no session, no share-back emission.
+        (await alice.GetRatchetSessionRecordAsync(bob.IdentityId, relay.RelayIdentityId).ConfigureAwait(false))
+            .Should().BeNull("a blocked sender's initiation is refused before any session commit");
 
         // === Phase 6: Rejected contact re-initiation → restaged consent ===
         var carolInvite = await alice.CreateInvitationAsync(relay.Endpoint).ConfigureAwait(false);

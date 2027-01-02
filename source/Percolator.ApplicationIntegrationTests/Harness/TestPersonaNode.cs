@@ -486,6 +486,36 @@ public sealed class TestPersonaNode : IAsyncDisposable
         return await routingRepo.GetByPeerIdAsync(IdentityId, peerId).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Polls until the share-back-driven <see cref="PeerMailboxRoutingCapability"/> row
+    /// appears — capability repopulation is dispatched after channel activation, so an
+    /// instant read races the async write.
+    /// </summary>
+    public async Task<PeerMailboxRoutingCapability> WaitForPeerRoutingCapabilityAsync(PublicIdentityId peerId, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        while (!cts.IsCancellationRequested)
+        {
+            var capability = await GetPeerRoutingCapabilityAsync(peerId).ConfigureAwait(false);
+            if (capability != null)
+            {
+                return capability;
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false)) break;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        throw new TimeoutException($"Timed out waiting for peer routing capability for {peerId.Value}.");
+    }
+
     public async Task<DirectRatchetSessionRecord?> GetRatchetSessionRecordAsync(PublicIdentityId peerId, PublicIdentityId relayIdentityId)
     {
         using var scope = Services.CreateScope();
