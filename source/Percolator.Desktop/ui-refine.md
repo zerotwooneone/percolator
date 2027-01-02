@@ -94,6 +94,10 @@ in flight, and a toast confirming the role.
    ```
    Keep the existing "No contacts available to invite" empty-state TextBlock.
 
+6. `Percolator.Desktop.Tests/Features/Inspector/ProfileInspectorViewModelTests.cs`
+   — update ctor call sites/fakes for the new `IToastService` param (also touched
+   by Ticket 3's `IGroupEpochQueryService` removal — land both in one pass).
+
 **Done when.** Invite-as-member and invite-as-admin both work; the invited role
 shows correctly in the roster after sync; toast fires with the role; rows are
 unclickable during an in-flight invite; no ListBox selection chrome remains.
@@ -182,7 +186,6 @@ hit targets.
    `ChevronDown = 0xF0140, // md-chevron_down`,
    `ArrowUp = 0xF0045, // md-arrow_up`,
    `ArrowDown = 0xF004D, // md-arrow_down`.
-   (Verify ArrowUp/ArrowDown in the cmap before committing; all others verified.)
 
 3. Migration sweep:
    - `Features/Chats/Views/ChatView.axaml` — delete the local
@@ -202,9 +205,18 @@ hit targets.
    - `Features/Transports/Views/TransportsSidebarView.axaml` — every
      `shell-icon` button → `icon` (L17, L101) or `icon rail` for the left-rail
      column buttons (L199-225, handled fully in Ticket 10).
+   - `Features/Chats/Controls/ChatComposer.axaml` — context-banner `✕`
+     (L113, `plain`) → `icon`; attach `+` menu button (L192-208, `plain`) →
+     `icon` (glyph swap to `Plus` in Ticket 12); attachment-chip `✕`
+     (L175, `plain`) → `icon compact`; `EmojiButton` (L223-231, `plain`) →
+     `icon` (glyph swap in Ticket 12). The disclosure `Cancel`/`Connect
+     Directly` buttons (L140-144) stay labeled `subtle`/`accent`.
+   - `Features/Startup/Views/IdentityGateView.axaml` — `pill-edit` buttons →
+     `icon compact`.
    - `Common/Styles/CustomStyles.axaml` — after the sweep, delete the
-     `Button.shell-icon` style; keep `plain`/`subtle`/`section-toggle`
-     (still used for text buttons and sidebar section chevrons).
+     `Button.shell-icon` **and** `Button.pill-edit` styles; keep
+     `plain`/`subtle`/`section-toggle` (still used for text buttons and
+     sidebar section chevrons).
 
 4. `spec/Style.spec.md` — document `Button.icon`/`ToggleButton.icon` and their
    modifiers; `spec/View.spec.md` — add a rule that icon-only buttons must use
@@ -259,9 +271,15 @@ non-seeding states get dismiss. Dismissals persist across restarts (decided).
    `Task<bool> RevealInFileManagerAsync(string path, CancellationToken ct = default);`
    `LauncherService` impl:
    - reject null/empty, paths with `"` or control chars → `false`;
-   - `File.Exists(path)` → Windows `Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = false })` with `ArgumentList = { "/select,", path }` (`ArgumentList` — no string interpolation/quoting);
-   - `Directory.Exists(path)` → `OpenDirectoryAsync(path)`;
-   - non-Windows: `OpenDirectoryAsync(Path.GetDirectoryName(path) ?? path)`;
+   - `File.Exists(path)` OR `Directory.Exists(path)` → Windows
+     `Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = false })`
+     with `ArgumentList.Add($"/select,{path}")` — the path must ride in the
+     **same argument** as the switch (a separate `"/select,"` arg and paths with
+     commas both misparse; a single `/select,<path>` arg survives spaces — still
+     test a comma-containing path during implementation). For directories this
+     highlights the folder in its parent — deliberately different from
+     **Open Folder** (`OpenDirectoryAsync`), which opens *inside* it;
+   - non-Windows: `OpenDirectoryAsync(File.Exists(path) ? Path.GetDirectoryName(path)! : path)`;
    - neither exists → `false`.
    (No `OpenFileAsync` — `UseShellExecute` on a peer-supplied file executes
    `.exe`/`.bat`/`.ps1`/`.cmd`/`.lnk`/`.msi`/`.vbs`. Open Folder + Reveal only.)
@@ -304,13 +322,21 @@ non-seeding states get dismiss. Dismissals persist across restarts (decided).
    - ctor: inject `ILauncherService` and `ITransferDismissalService`.
    - In `RefreshTransfersAsync` (~L1544): `var dismissed = await _transferDismissal.GetDismissedAsync(ct)`;
      skip models in `dismissed` when building `relevant`; after building the list,
-     `_ = _transferDismissal.PruneAsync(_transfersList.Select(t => t.SessionId))`.
+     `_ = _transferDismissal.PruneAsync(all.Select(t => t.SessionId))` — pass the
+     **unfiltered** `GetAllTransfersAsync()` result, NOT `_transfersList` (that
+     list is channel-filtered and dismissal-filtered — pruning against it would
+     delete every stored id and resurrect all dismissed transfers next refresh).
    - `new FileTransferItemViewModel(...)` call (~L1576): pass `model.LocalRootPath`,
      `onDismiss: DismissTransferAsync`, `onOpenFolder: OpenTransferFolderAsync`,
      `onReveal: RevealTransferAsync`.
+   - Extract the `HasActiveTransfers`/`TransfersSummaryText` update into a shared
+     private `UpdateTransfersSummary()` (Ticket 5's summary logic lives in it).
    - New methods:
-     `DismissTransferAsync(id)` → `_transferDismissal.DismissAsync(id)` then
-     remove item from `_transfersList` + `Dispose()` it.
+     `DismissTransferAsync(id)` → `await _transferDismissal.DismissAsync(id)`;
+     then `lock (_transfersLock)` find/remove/`Dispose()` the item in
+     `_transfersList` and call `UpdateTransfersSummary()` (sets
+     `HasActiveTransfers` + summary) — otherwise dismissing the last transfer
+     leaves an empty header bar until the next refresh.
      `OpenTransferFolderAsync(id)` → find item, `_launcher.OpenDirectoryAsync(item.LocalRootPath!.Value)` if `HasLocalOutput`.
      `RevealTransferAsync(id)` → `_launcher.RevealInFileManagerAsync(item.LocalRootPath!.Value)`; on `false` toast
      `"Transfer output no longer exists on disk"` (pattern: `_toastService.Show(..., ToastKind.Warning)`).
@@ -328,10 +354,13 @@ non-seeding states get dismiss. Dismissals persist across restarts (decided).
      `icon compact destructive` dismiss (`GlyphType="Close"`, ToolTip "Dismiss");
    - `IsFailed || IsCancelled`: destructive dismiss only.
    - `ProgressBar` (~L231) and the peers/`PeersText` line: add
-     `IsVisible="{Binding !IsCompleted}"` (ProgressBar already binds
-     `!IsPendingConsent` → make it `{Binding !IsCompleted}` combined via
-     `MultiBinding` or bind to a new `ShowProgress` bool on the item VM — prefer
-     `ShowProgress` bool: `!IsCompleted && !IsPendingConsent`).
+     `IsVisible="{Binding ShowProgress}"` where `ShowProgress` is a new item-VM
+     bool: `!IsCompleted && !IsPendingConsent` (ProgressBar currently binds
+     `!IsPendingConsent`).
+
+7. `Percolator.Desktop.Tests` — update `ChatViewModel` ctor call sites/fakes for
+   the new `ILauncherService` + `ITransferDismissalService` params (also touched
+   by Ticket 6 — land ctor changes in one pass).
 
 **Done when.** Completed rows show folder/reveal/dismiss (no progress bar);
 dismissed transfers never reappear across chat switches or app restarts; launch
@@ -365,7 +394,8 @@ exist; list collapses; expanded list height-capped.
    - `[ObservableProperty] private bool _isTransfersExpanded = true;`
      `[ObservableProperty] private string _transfersSummaryText = "";`
      `private bool _transfersExpansionInitialized;`
-   - End of `RefreshTransfersAsync`: set `TransfersSummaryText` —
+   - `UpdateTransfersSummary()` (shared with Ticket 4's dismiss path) sets
+     `HasActiveTransfers` and `TransfersSummaryText` —
      count `n` = `_transfersList.Count`; label `n == 1 ? "1 transfer" : $"{n} transfers"`;
      `var bps = relevant.Where(m => m.Status == InFlight).Sum(m => m.DownloadSpeed.BytesPerSecond)`;
      `bps > 0 → label + $" · {FileTransferItemViewModel.FormatBytes((long)bps)}/s"`;
@@ -435,13 +465,14 @@ optional auto-accept toggle. (Decided: dedicated tab, not a conversations strip.
      ConnectedPeers.Count, LocalRootPath?.Value).
    - `RefreshTransfersCommand`: `GetFileTransfersAsync()` → diff into
      `Transfers` (keyed by SessionId, update in place like desktop's refresh).
-   - Polling: `Observable.Interval(TimeSpan.FromSeconds(1))` → refresh, but only
-     while active: expose `bool IsPollingActive`; gate the subscription on it
-     (`Where(_ => IsPollingActive)`), default true when the tab content is shown
-     (see step 4 — simplest reliable hook: bind `IsChecked` of the TabItem is not
-     available, so start polling in ctor and let the VM live for the inspector's
-     lifetime; acceptable for a dev tool — if CPU/noise matters, gate on
-     `Transfers.Count > 0`).
+   - Polling: `Observable.Interval(TimeSpan.FromSeconds(1))`
+     `.ObserveOnCurrentSynchronizationContext()` (all `Transfers` mutations happen
+     on the UI thread) `.Where(_ => IsPollingActive)`
+     `.SubscribeAwait(async (_, ct) => await RefreshTransfersAsync(ct),
+     AwaitOperation.Drop)` — `Drop` skips a tick while a refresh is still running
+     so polls can't overlap. `IsPollingActive` defaults `true` (the VM lives for
+     the inspector's lifetime; a dev tool polling at 1 Hz is fine — optionally
+     gate on `Transfers.Count > 0`).
    - Per-row commands → facade:
      `AcceptAsync(row)` → `_filePicker.PickFolderAsync("Select Destination Folder")`
      then `_facade.AcceptFileTransferAsync(row.SessionId, RootDirectoryPath.Parse(path))`;
@@ -454,6 +485,10 @@ optional auto-accept toggle. (Decided: dedicated tab, not a conversations strip.
      row in `PendingConsent` is auto-accepted to `_autoAcceptFolder` (a
      `[ObservableProperty] string?` set via a "Choose folder…" `PickFolderAsync`
      button; auto-accept only when folder is set).
+     Guard with `private readonly HashSet<TransferSessionId> _autoAcceptedIds` —
+     add the id before awaiting the accept so a 1s tick can't fire a second
+     `AcceptFileTransferAsync` while the first is still transitioning out of
+     `PendingConsent`; remove the id on accept failure so the next tick retries.
    - Visibility bools per row: `IsPendingConsent/IsInFlight/IsPaused/IsSeeding`
      (same switch as `FileTransferItemViewModel.UpdateState`).
 
@@ -467,7 +502,9 @@ optional auto-accept toggle. (Decided: dedicated tab, not a conversations strip.
    `<TabItem Header="📦 Transfers">` between "Inbound Requests" and "Crypto"
    mirroring the existing `ContentControl`/`DataTemplate` pattern (L134-153);
    `PersonaInspectorViewModel` — add `public PersonaTransfersTabViewModel TransfersTab { get; }`
-   + `TransfersTab = new PersonaTransfersTabViewModel(_facade, _filePicker);` (~L76).
+   + `TransfersTab = new PersonaTransfersTabViewModel(_facade, _filePicker);` (~L76),
+   **and** add `TransfersTab.Dispose();` to `DisposeCore()` (~L201-207) alongside
+   the other tab disposals — otherwise each persona switch leaks the 1s timer.
 
 **Done when.** A desktop-initiated transfer to a sim persona appears in the tab
 within ~1s; Accept writes bytes to the chosen folder; Pause/Resume/Cancel/Stop
@@ -501,7 +538,12 @@ and respond to inbound introduction consents in the Inbound Requests tab
 4. `Features/PersonaInspector/PersonaInboundRequestsTabViewModel.cs`:
    - `ObservableCollection<IntroductionConsentReadModel> Introductions`;
    - add `PersonaIntroductionConsentRequestedEvent` and
-     `PersonaIntroductionConsentResolvedEvent` to the `.Where(...)` event filter;
+     `PersonaIntroductionConsentResolvedEvent` to the tab's own `.Where(...)`
+     event filter in its ctor. Note on routing: `PersonaInspectorViewModel`
+     (~L88-93) also listens to `_facade.Events` but only forwards
+     `PersonaInboundRequestReceived/Resolved` (handshake) events — introduction
+     events reach the tab solely through its own subscription, so extend only the
+     tab filter (no parent change, no double-refresh);
    - populate in `RefreshRequestsAsync` from the new facade query;
    - `AllowIntroductionCommand`/`DeclineIntroductionCommand(row)` →
      `_facade.RespondToIntroductionConsentAsync(row.RequestId, accept)` then refresh;
@@ -604,18 +646,22 @@ header; hover shows the full display name.
    `Sprout = 0xF0E5F, // md-sprout`,
    `EmoticonOutline = 0xF01F2, // md-emoticon_outline`,
    `Plus = 0xF0415, // md-plus`,
-   `AccountArrowRight = 0xF0B53, // md-account_arrow_right`,
+   `Attachment = 0xF0064, // md-attachment`,
    `Handshake = 0xF1218, // md-handshake`.
 2. `Features/Chats/Views/ChatView.axaml`:
    - Introduce button (L70) `Content="🤝 Introduce"` →
      `StackPanel`: `NerdIcon GlyphType="Handshake" FontSize="14"` +
      `TextBlock "Introduce"`.
+   - Pending-introduction banner `🤝` (L126) → `NerdIcon GlyphType="Handshake" FontSize="14"`.
    - Transfer card `📦` (L164) → `NerdIcon GlyphType="PackageVariant" FontSize="14"`;
      `🌱 Seeding` (L181) → `Sprout` + `TextBlock "Seeding"` (keep the pill).
    - Remove the `⏱` chip entirely — covered by Ticket 6.
-3. `Features/Chats/Controls/ChatComposer.axaml` (L231) — `<TextBlock Text="😊"/>`
-   inside `EmojiButton` → `NerdIcon GlyphType="EmoticonOutline" FontSize="14"`;
-   any raw `+`/unicode attach glyph → `GlyphType="Plus"`.
+3. `Features/Chats/Controls/ChatComposer.axaml`:
+   - `EmojiButton` `<TextBlock Text="😊"/>` (L231) →
+     `NerdIcon GlyphType="EmoticonOutline" FontSize="14"`;
+   - attach `+` glyph (L199) → `NerdIcon GlyphType="Plus" FontSize="16"`;
+   - attachment-chip `📎` (L165) → `NerdIcon GlyphType="Attachment" FontSize="12"`;
+   - drag-drop overlay `📎` (L265) → `NerdIcon GlyphType="Attachment" FontSize="22"`.
 
 **Done when.** No color emoji in shell chrome (message content/reactions are
 unaffected); all icons are `NerdIcon`/`FASymbolIcon`.
@@ -641,9 +687,8 @@ unaffected); all icons are `NerdIcon`/`FASymbolIcon`.
   `spec/ViewModel.spec.md`, and `spec/Style.spec.md` alongside their views/VMs.
 - `shell-flow.md` mentions the epoch badge (~L117), header timer (~L72), and the
   transfers strip (~L81/L110) — keep it in sync (tickets 3, 5, 6).
-- Every new `NerdGlyph` codepoint must be verified against the bundled font's
-  cmap (all listed above verified except `ArrowUp`/`ArrowDown` — flagged in
-  Ticket 2).
+- Every new `NerdGlyph` codepoint has been verified against the bundled font's
+  cmap (including `ArrowUp`/`ArrowDown`/`Attachment`).
 
 ## Suggested test coverage (behavioral, low-brittle)
 
