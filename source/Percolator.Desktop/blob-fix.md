@@ -13,10 +13,12 @@ during review.
 References: `Style.spec.md` ([STYLE-002], [STYLE-004], [STYLE-005],
 [STYLE-007], [STYLE-008]), [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
 
-**Status: complete.** All six tickets landed on `blob-fix` (commits
-`c7d712e0`, `4d81125a`, `33f7647e`, `2cd02adc`, `c14153ab`, `0eee5e30`);
-Desktop tests green on both TFMs, Apps.Chat 274/274. Outstanding: manual
-Light/Dark visual pass on the restyled cards (selector misses no-op
+**Status: tickets complete; remediation pending.** All six tickets landed
+on `blob-fix` (commits `c7d712e0`, `4d81125a`, `33f7647e`, `2cd02adc`,
+`c14153ab`, `0eee5e30`); Desktop tests green on both TFMs, Apps.Chat
+274/274. Post-implementation review surfaced fixes R1–R7 — see
+"Remaining work — consolidated, implementation-ready" below. Outstanding:
+manual Light/Dark visual pass on the restyled cards (selector misses no-op
 silently, so hover/press needs eyes).
 
 ---
@@ -176,3 +178,205 @@ as capacity allows; none block Tickets 1-5.
    `ChatMessageViewModel` keep both `AttachmentFileNames` and `Attachments`
    (`HasAttachments` checks both — ChatMessageViewModel.cs ~L100). Derive or
    retire `AttachmentFileNames`.
+
+---
+
+## Remaining work — consolidated, implementation-ready
+
+Every item below is fully specified: file, location, exact code. No lookups or decisions needed. Order is the implementation order.
+
+### R1. Consent-gate TOCTOU [high, HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]
+
+`source/Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`, `HandleDownloadAttachmentAsync` (~L1425).
+
+Extract the existing dialog block into:
+
+```csharp
+private Task<bool> ShowRelayConsentAsync(ChatAttachmentModel attachment, string relayUri)
+{
+    return _dialogService.ShowAsync(new DialogRequest(
+        "Connect to relay?",
+        $"Downloading \"{attachment.DisplayName}\" requires connecting to a relay that is not linked to this conversation ({relayUri}). This discloses your IP address to that relay operator.",
+        "Download", "Cancel"), _ct).ContinueWith(t => t.Result == DialogResult.Primary);
+}
+```
+
+Then the handler body becomes (click-time re-probe + post-picker re-probe when consent was skipped):
+
+```csharp
+var blob = attachment.Attachment.OutOfBandReference;
+var inline = attachment.Attachment.InlineBytes;
+var isUnlinkedRelay = blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
+    && !IsLinkedRelayUri(blob.RelayEndpointUri);
+var consentGranted = false;
+
+if (isUnlinkedRelay)
+{
+    var cachedNow = attachment.IsCachedLocally &&
+        await OffUiThread.RunCpuAsync(() => _blobStorage.IsCachedLocally(attachment.Attachment.BlobId))
+            .ConfigureAwait(true);
+    if (!cachedNow)
+    {
+        consentGranted = await ShowRelayConsentAsync(attachment, blob!.RelayEndpointUri!).ConfigureAwait(true);
+        if (!consentGranted) return;
+    }
+}
+
+var extension = Path.GetExtension(attachment.SuggestedFileName);
+if (string.IsNullOrEmpty(extension))
+    extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
+var savePath = await _filePicker.SaveFileAsync(
+    "Save attachment", attachment.SuggestedFileName,
+    extension, AttachmentFileNames.TypeLabel(attachment.MimeType)).ConfigureAwait(true);
+if (savePath is null) return;
+
+try
+{
+    Stream content;
+    if (blob is not null)
+    {
+        // Eviction can occur while the Save-As dialog is open; if consent was skipped
+        // because the blob was cached at click time, re-verify before any fetch can dial.
+        if (isUnlinkedRelay && !consentGranted)
+        {
+            var stillCached = await OffUiThread.RunCpuAsync(
+                () => _blobStorage.IsCachedLocally(blob.Id)).ConfigureAwait(true);
+            if (!stillCached)
+            {
+                consentGranted = await ShowRelayConsentAsync(attachment, blob.RelayEndpointUri!).ConfigureAwait(true);
+                if (!consentGranted) return;
+            }
+        }
+        var download = await _blobStorage.DownloadBlobAsync(
+            new BlobDownloadRequest(blob, _identityId, _selfPeerId), null, _ct).ConfigureAwait(true);
+        if (!download.IsSuccess) { _toastService.Show(...same...); return; }
+        content = download.Value.Content;
+    }
+    // ...rest unchanged (inline write, file write, toast, IsCachedLocally flip)
+}
+```
+
+(Second re-probe prompts even though a path was picked — correct per adjudication; no file is written on decline since the write follows the fetch.)
+
+### R2. `.bin` extension regression — subsumed in R1
+
+The `extension` lines shown above ARE this fix (prefer `Path.GetExtension(attachment.SuggestedFileName)`; `ExtensionFor` is only the no-extension fallback). No separate edit.
+
+### R3. MIME normalization — `AttachmentFileNames.cs`
+
+Add (before `ExtensionFor`, ~L22):
+
+```csharp
+private static string? NormalizeMime(string? contentType)
+{
+    if (string.IsNullOrWhiteSpace(contentType)) return null;
+    var semi = contentType.IndexOf(';');
+    var mime = (semi >= 0 ? contentType[..semi] : contentType).Trim();
+    return mime.Length == 0 ? null : mime.ToLowerInvariant();
+}
+```
+
+Then `ExtensionFor(string? contentType) => NormalizeMime(contentType) switch { ... }` and `TypeLabel(string? contentType) => NormalizeMime(contentType) switch { ... }` (switch expressions unchanged; `null` still falls through to `.bin`/`"File"`). `SanitizedFileName` needs no change — `ChatMediaService.SanitizeMediaFileName` already prefix-matches case-insensitively and `;` params can't break `StartsWith`.
+
+### R4. `BlobId.HexDigest` null guard — `AttachmentFileNames.SuggestSaveFileName`
+
+Replace `var prefix = attachment.BlobId.HexDigest.Length > 6 ? attachment.BlobId.HexDigest[..6] : attachment.BlobId.HexDigest;` with:
+
+```csharp
+var hex = attachment.BlobId.HexDigest ?? string.Empty;
+var suffix = hex.Length > 0 ? $"-{(hex.Length > 6 ? hex[..6] : hex)}" : string.Empty;
+return $"percolator-{stamp}{suffix}{ExtensionFor(attachment.ContentType)}";
+```
+
+(`default(BlobId).HexDigest` is null → `hex.Length` NREs; reachable via malformed deserialization/test fixtures.)
+
+### R5. Cross-platform invalid chars — `ChatMediaService.cs` ~L23
+
+Replace `Path.GetInvalidFileNameChars()` with (returns only `['\0','/']` on Linux/macOS):
+
+```csharp
+// Explicit cross-platform set; Path.GetInvalidFileNameChars() is host-dependent.
+private static readonly char[] InvalidFileNameChars =
+    ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+```
+
+`ContainsControlChar` already covers `\0`–`\x1F`; no other changes.
+
+### R6. `ChatMessageBubble.axaml` — outgoing-card contrast + pressed-state + token
+
+Decision taken (rejects the reviewer's neutral-card suggestion): outgoing cards use the **accent-family ramp** — `AccentFillColorSecondaryBrush` base, `AccentFillColorTertiaryBrush` hover, `AccentFillColorDefaultBrush` pressed (blends into bubble = pressed-in look) — keeping `TextOnAccentFillColorPrimaryBrush` foreground and theme-coherent on any accent color. `Foreground` and `TextElement.Foreground` are the same Avalonia property (`TextElement.ForegroundProperty` shared via `AddOwner`), so a `TextElement.Foreground` setter in the `:pointerover`/`:pressed` presenter rules overrides the FA theme's per-state `Foreground` flip at matching trigger priority.
+
+Edits to the style block (~L551):
+
+1. `^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard` — `Background` `SubtleFillColorSecondaryBrush` → `AccentFillColorSecondaryBrush`.
+2. `^:outgoing ... Button.AttachmentCard:pointerover /template/ ContentPresenter` — `Background` → `AccentFillColorTertiaryBrush`; add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />`.
+3. `^:outgoing ... Button.AttachmentCard:pressed /template/ ContentPresenter` — `Background` `SubtleFillColorDisabledBrush` (transparent!) → `AccentFillColorDefaultBrush`; add same `TextElement.Foreground` on-accent setter.
+4. `^:incoming ... Button.AttachmentCard:pointerover|:pressed` presenter rules — add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />` to each.
+5. `Button#PART_ReplyQuote` incoming rule — add `<Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />`; outgoing rule — add `TextElement.Foreground` = `TextOnAccentFillColorPrimaryBrush`, `Background` → `AccentFillColorSecondaryBrush`.
+6. ReplyQuote `:pointerover` presenter rules — per direction: incoming `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing `TextElement.Foreground`=`TextOnAccentFillColorPrimaryBrush` + `Background`=`AccentFillColorTertiaryBrush`.
+7. ReplyQuote `:pressed` presenter rules — incoming `TextElement.Foreground`=`TextFillColorPrimaryBrush`; outgoing `TextElement.Foreground`=`TextOnAccentFillColorPrimaryBrush` + `Background`=`AccentFillColorDefaultBrush`.
+8. `Button.RetryAction` `:pointerover`/`:pressed` presenter rules — add `TextElement.Foreground`=`SystemFillColorCriticalBrush` to each (theme would flip it to `ButtonForeground`).
+9. `Border.ActionPill` (~L156): `CornerRadius="10"` → `CornerRadius="{StaticResource PillCornerRadius}"` (token exists, `Themes/Spacing.axaml:9`).
+
+### R7. VM-010 compliance — rewrite the four new tests on fakes
+
+In `source/Percolator.Desktop.Tests/Features/Chats/ChatViewModelFileTransferAndIntroTests.cs`: add private sealed fakes at the file bottom; `CreateViewModel` gains optional overrides `IDialogService? dialogs = null, IFilePickerService? picker = null, IBlobStorageService? blobs = null, IToastService? toasts = null` defaulting to the existing mocks (other tests untouched). Fixture already has `using Percolator.Desktop.Common.Windowing;` (for `FakeWindowHandle`); add `using Percolator.PluginSdk;` and `using System.IO;` if absent. `IWindowHandle` is `Percolator.Desktop.Common.Windowing.IWindowHandle` (a marker interface).
+
+```csharp
+private sealed class FakeDialogService : IDialogService
+{
+    public List<DialogRequest> ShownRequests { get; } = new();
+    public DialogResult NextResult { get; set; } = DialogResult.None;
+    public Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default, IWindowHandle? host = null)
+    { ShownRequests.Add(request); return Task.FromResult(NextResult); }
+}
+
+private sealed class FakeFilePickerService : IFilePickerService
+{
+    public string? SavePath { get; set; }
+    public Action? OnSave { get; set; }
+    public (string Title, string SuggestedFileName, string? Extension, string? Label)? LastSave { get; private set; }
+    public Task<IReadOnlyList<string>> PickFilesAsync(string title, IReadOnlyList<string>? filters = null, bool allowMultiple = false, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+    public Task<string?> PickFolderAsync(string title, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    public Task<string?> SaveFileAsync(string title, string suggestedFileName, string? defaultExtension = null, string? fileTypeLabel = null, CancellationToken ct = default)
+    { LastSave = (title, suggestedFileName, defaultExtension, fileTypeLabel); OnSave?.Invoke(); return Task.FromResult(SavePath); }
+}
+
+private sealed class FakeBlobStorageService : IBlobStorageService
+{
+    public HashSet<BlobId> Cached { get; } = new();
+    public List<BlobDownloadRequest> DownloadRequests { get; } = new();
+    public byte[] DownloadPayload { get; set; } = [9, 8, 7];
+    public bool IsCachedLocally(BlobId blobId) => Cached.Contains(blobId);
+    public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(BlobDownloadRequest request, IProgress<TransferProgress>? progress = null, CancellationToken ct = default)
+    {
+        DownloadRequests.Add(request);
+        return ValueTask.FromResult(DomainResult<BlobDownloadResult>.Success(
+            new BlobDownloadResult(new MemoryStream(DownloadPayload), "image/png", DownloadPayload.Length)));
+    }
+    public ValueTask<DomainResult<BlobUploadResult>> UploadBlobAsync(BlobUploadRequest request, IProgress<TransferProgress>? progress = null, CancellationToken ct = default) => throw new NotSupportedException();
+    public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(BlobUploadRequest request, PublicIdentityId initiatorId, RelayEndpoint relayEndpoint, IProgress<TransferProgress>? progress = null, CancellationToken ct = default) => throw new NotSupportedException();
+    public ValueTask DeleteLocalCacheAsync(BlobId blobId, CancellationToken ct = default) { Cached.Remove(blobId); return default; }
+}
+
+private sealed class FakeToastService : IToastService
+{
+    public List<(string Message, ToastKind Kind)> Shown { get; } = new();
+    public void Show(string message, ToastKind kind = ToastKind.Info) => Shown.Add((message, kind));
+}
+```
+
+If `BlobUploadResult`/`BlobDownloadResult`/`PublicIdentityId`/`RelayEndpoint` need extra usings, pull them from `Percolator.PluginSdk` / `Percolator.Domain.Common` / `Percolator.Domain.Delivery.ValueObjects` / `Percolator.Domain.Identities` — match `IBlobStorageService.cs`'s own usings.
+
+New assertions (replace every `Verify` in the four tests):
+- Consent-skip test: `fakeDialog.ShownRequests.Should().BeEmpty()` + `fakePicker.LastSave.Should().NotBeNull()`.
+- Cancel test: `fakeBlobs.DownloadRequests.Should().BeEmpty()` + `File.Exists(...).Should().BeFalse()`.
+- Path/file test: `File.ReadAllBytes(savePath).Should().Equal(payload)` + `fakePicker.LastSave!.Extension.Should().Be(".png")` + `.Label.Should().Be("Image (PNG)")` + `fakeToasts.Shown.Should().Contain(t => t.Message == "...")`.
+- Cached-flag test: `attachment.IsCachedLocally.Should().BeTrue()` / `ActionText` asserts — seed `fakeBlobs.Cached.Add(blobId)` pre-load.
+
+New TOCTOU tests (R1):
+- "Save-click re-probes cache and prompts when evicted before click": seed `fakeBlobs.Cached.Add(blobId)` pre-load so `IsCachedLocally=true`; after load `fakeBlobs.Cached.Remove(blobId)` → click → `fakeDialog.ShownRequests.Should().HaveCount(1)`; with `NextResult=None` → `fakeBlobs.DownloadRequests.Should().BeEmpty()`.
+- "Consent skipped at click re-prompts when evicted during Save-As dialog": keep blob in `Cached`; `fakePicker.OnSave = () => fakeBlobs.Cached.Remove(blobId)` → click → `fakeDialog.ShownRequests.Should().HaveCount(1)` (the post-picker prompt).
+
+`AddMessageAsync` unchanged. Whole-fixture fake migration stays out of scope (follow-up).
