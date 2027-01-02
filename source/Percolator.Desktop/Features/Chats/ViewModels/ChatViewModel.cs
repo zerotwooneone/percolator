@@ -1425,24 +1425,34 @@ public sealed partial class ChatViewModel : ViewModelBase
         var blob = attachment.Attachment.OutOfBandReference;
         var inline = attachment.Attachment.InlineBytes;
 
-        // Skip the consent prompt when the blob is already local — DownloadBlobAsync
-        // serves it from cache with zero network traffic [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
-        if (!attachment.IsCachedLocally
-            && blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
-            && !IsLinkedRelayUri(blob.RelayEndpointUri))
+        // The consent prompt applies only to unlinked relays; IsCachedLocally is a
+        // merge-time snapshot, so re-probe at click time — DownloadBlobAsync silently
+        // falls back to network on a cache miss [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
+        var isUnlinkedRelay = blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
+            && !IsLinkedRelayUri(blob.RelayEndpointUri);
+        var consentGranted = false;
+
+        if (isUnlinkedRelay)
         {
-            var result = await _dialogService.ShowAsync(new DialogRequest(
-                "External Relay Attachment",
-                $"Download {attachment.DisplayName} from unlinked Relay '{blob.RelayEndpointUri}'? Connecting discloses your IP address to that Relay.",
-                "Download",
-                "Skip")).ConfigureAwait(true);
-            if (result != DialogResult.Primary)
+            var cachedNow = await OffUiThread.RunCpuAsync(
+                    () => _blobStorage.IsCachedLocally(blob!.Id))
+                .ConfigureAwait(true);
+            if (!cachedNow)
             {
-                return;
+                consentGranted = await ShowRelayConsentAsync(attachment, blob!.RelayEndpointUri!)
+                    .ConfigureAwait(true);
+                if (!consentGranted)
+                {
+                    return;
+                }
             }
         }
 
-        var extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
+        var extension = Path.GetExtension(attachment.SuggestedFileName);
+        if (string.IsNullOrEmpty(extension))
+        {
+            extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
+        }
         var savedPath = await _filePickerService.SaveFileAsync(
                 $"Save {attachment.DisplayName}",
                 attachment.SuggestedFileName,
@@ -1459,6 +1469,25 @@ public sealed partial class ChatViewModel : ViewModelBase
             Stream content;
             if (blob is not null)
             {
+                // Eviction can occur while the Save-As dialog is open; if consent was
+                // skipped because the blob was cached at click time, re-verify before
+                // any fetch can dial the unlinked relay.
+                if (isUnlinkedRelay && !consentGranted)
+                {
+                    var stillCached = await OffUiThread.RunCpuAsync(
+                            () => _blobStorage.IsCachedLocally(blob.Id))
+                        .ConfigureAwait(true);
+                    if (!stillCached)
+                    {
+                        consentGranted = await ShowRelayConsentAsync(attachment, blob.RelayEndpointUri!)
+                            .ConfigureAwait(true);
+                        if (!consentGranted)
+                        {
+                            return;
+                        }
+                    }
+                }
+
                 var download = await OffUiThread.RunAsync(
                         t => _blobStorage.DownloadBlobAsync(
                             new BlobDownloadRequest(blob, _remotePeerId), ct: t).AsTask())
@@ -1506,6 +1535,17 @@ public sealed partial class ChatViewModel : ViewModelBase
             _logger.LogWarning(ex, "Attachment download failed for {FileName}", attachment.DisplayName);
             _toastService.Show($"Could not download {attachment.DisplayName}", ToastKind.Error);
         }
+    }
+
+    /// <summary>Prompts for IP-disclosure consent before dialing an unlinked relay.</summary>
+    private async Task<bool> ShowRelayConsentAsync(ChatAttachmentModel attachment, string relayEndpointUri)
+    {
+        var result = await _dialogService.ShowAsync(new DialogRequest(
+            "External Relay Attachment",
+            $"Download {attachment.DisplayName} from unlinked Relay '{relayEndpointUri}'? Connecting discloses your IP address to that Relay.",
+            "Download",
+            "Skip")).ConfigureAwait(true);
+        return result == DialogResult.Primary;
     }
 
     /// <summary>True when the blob endpoint matches a relay this persona is already linked to.</summary>
