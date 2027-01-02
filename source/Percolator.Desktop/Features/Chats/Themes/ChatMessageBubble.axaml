@@ -483,8 +483,10 @@
              ItemsControl#PART_Attachments' DataTemplate, so rules must descend through the
              ItemsControl — ^:outgoing /template/ Button.AttachmentCard alone never matches.
              Pseudo-state rides the button; surface Background is applied on its
-             ContentPresenter (/template/ crosses the button's own template boundary) so
-             hover/press can't be masked by an inline LocalValue. -->
+             ContentPresenter via NESTED styles — a ControlTheme selector may cross only
+             ONE /template/ boundary (a second hop throws InvalidOperationException at
+             deferred theme build), so the button's own template is entered from a
+             nested ^ that re-binds to the Button itself (spec §3.3). -->
         <Style Selector="^ /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -494,27 +496,27 @@
             <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style Selector="^:pressed /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard">
             <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:incoming /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:outgoing /template/ ItemsControl#PART_Attachments Button.AttachmentCard:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style Selector="^:pressed /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
         </Style>
 
         <!-- Action pill inside the card: accent chip on incoming, translucent chip on
@@ -538,7 +540,7 @@
         <!-- Reply-quote card (direct template part — ^ /template/ reaches it). The left
              stripe + author name are accent on both directions; the card is a neutral
              surface so accent stays readable. Hover/press ride the button's
-             ContentPresenter. -->
+             ContentPresenter via nested ^ styles (one /template/ per selector chain). -->
         <Style Selector="^ /template/ Button#PART_ReplyQuote">
             <Setter Property="BorderThickness" Value="3,0,0,0" />
             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
@@ -548,27 +550,27 @@
             <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style Selector="^:pressed /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote">
             <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:incoming /template/ Button#PART_ReplyQuote:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:incoming /template/ Button#PART_ReplyQuote:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        </Style>
-        <Style Selector="^:outgoing /template/ Button#PART_ReplyQuote:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style Selector="^:pressed /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="^:incoming /template/ TextBlock.ReplyQuoteAuthor">
             <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
@@ -598,14 +600,14 @@
         <Style Selector="^ /template/ Button.RetryAction">
             <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
             <Setter Property="Cursor" Value="Hand" />
-        </Style>
-        <Style Selector="^ /template/ Button.RetryAction:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
-        </Style>
-        <Style Selector="^ /template/ Button.RetryAction:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style Selector="^:pressed /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                <Setter Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+            </Style>
         </Style>
 
     </ControlTheme>
