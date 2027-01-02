@@ -31,7 +31,7 @@ public sealed class TransferDismissalService : ITransferDismissalService
     public async Task<IReadOnlySet<TransferSessionId>> GetDismissedAsync(CancellationToken ct = default)
     {
         await EnsureLoadedAsync(ct).ConfigureAwait(false);
-        return _dismissed;
+        return _dismissed.ToHashSet();
     }
 
     public async Task DismissAsync(TransferSessionId id, CancellationToken ct = default)
