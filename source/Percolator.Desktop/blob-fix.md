@@ -189,15 +189,19 @@ Every item below is fully specified: file, location, exact code. No lookups or d
 
 `source/Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`, `HandleDownloadAttachmentAsync` (~L1425).
 
+Verified against HEAD — actual member names are `_filePickerService`, `_blobStorage`, `_remotePeerId`, `savedPath`; the download runs inside `OffUiThread.RunAsync` and `BlobDownloadRequest` takes `(BlobReference, PublicIdentityId?)`.
+
 Extract the existing dialog block into:
 
 ```csharp
-private Task<bool> ShowRelayConsentAsync(ChatAttachmentModel attachment, string relayUri)
+private async Task<bool> ShowRelayConsentAsync(ChatAttachmentModel attachment, string relayEndpointUri)
 {
-    return _dialogService.ShowAsync(new DialogRequest(
-        "Connect to relay?",
-        $"Downloading \"{attachment.DisplayName}\" requires connecting to a relay that is not linked to this conversation ({relayUri}). This discloses your IP address to that relay operator.",
-        "Download", "Cancel"), _ct).ContinueWith(t => t.Result == DialogResult.Primary);
+    var result = await _dialogService.ShowAsync(new DialogRequest(
+        "External Relay Attachment",
+        $"Download {attachment.DisplayName} from unlinked Relay '{relayEndpointUri}'? Connecting discloses your IP address to that Relay.",
+        "Download",
+        "Skip")).ConfigureAwait(true);
+    return result == DialogResult.Primary;
 }
 ```
 
@@ -225,10 +229,14 @@ if (isUnlinkedRelay)
 var extension = Path.GetExtension(attachment.SuggestedFileName);
 if (string.IsNullOrEmpty(extension))
     extension = AttachmentFileNames.ExtensionFor(attachment.MimeType);
-var savePath = await _filePicker.SaveFileAsync(
-    "Save attachment", attachment.SuggestedFileName,
-    extension, AttachmentFileNames.TypeLabel(attachment.MimeType)).ConfigureAwait(true);
-if (savePath is null) return;
+var savedPath = await _filePickerService.SaveFileAsync(
+        $"Save {attachment.DisplayName}",
+        attachment.SuggestedFileName,
+        extension,
+        AttachmentFileNames.TypeLabel(attachment.MimeType))
+    .ConfigureAwait(true);
+if (string.IsNullOrEmpty(savedPath))
+    return;
 
 try
 {
@@ -247,12 +255,21 @@ try
                 if (!consentGranted) return;
             }
         }
-        var download = await _blobStorage.DownloadBlobAsync(
-            new BlobDownloadRequest(blob, _identityId, _selfPeerId), null, _ct).ConfigureAwait(true);
-        if (!download.IsSuccess) { _toastService.Show(...same...); return; }
-        content = download.Value.Content;
+        var download = await OffUiThread.RunAsync(
+                t => _blobStorage.DownloadBlobAsync(
+                    new BlobDownloadRequest(blob, _remotePeerId), ct: t).AsTask())
+            .ConfigureAwait(true);
+        if (download.IsFailure)
+        {
+            _logger.LogWarning("Attachment download failed for {FileName}: {Error}",
+                attachment.DisplayName, download.Error.Description);
+            _toastService.Show($"Could not download {attachment.DisplayName}", ToastKind.Error);
+            return;
+        }
+        content = download.Value!.ContentStream;
     }
-    // ...rest unchanged (inline write, file write, toast, IsCachedLocally flip)
+    // ...rest unchanged: inline branch, FileStream write, Attachments IsCachedLocally
+    // flip, "Saved {name}" toast, catch block, IsLinkedRelayUri helper
 }
 ```
 
@@ -320,7 +337,7 @@ Edits to the style block (~L551):
 
 ### R7. VM-010 compliance — rewrite the four new tests on fakes
 
-In `source/Percolator.Desktop.Tests/Features/Chats/ChatViewModelFileTransferAndIntroTests.cs`: add private sealed fakes at the file bottom; `CreateViewModel` gains optional overrides `IDialogService? dialogs = null, IFilePickerService? picker = null, IBlobStorageService? blobs = null, IToastService? toasts = null` defaulting to the existing mocks (other tests untouched). Fixture already has `using Percolator.Desktop.Common.Windowing;` (for `FakeWindowHandle`); add `using Percolator.PluginSdk;` and `using System.IO;` if absent. `IWindowHandle` is `Percolator.Desktop.Common.Windowing.IWindowHandle` (a marker interface).
+In `source/Percolator.Desktop.Tests/Features/Chats/ChatViewModelFileTransferAndIntroTests.cs`: add private sealed fakes at the file bottom; `CreateViewModel` gains optional overrides `IDialogService? dialogs = null, IFilePickerService? picker = null, IBlobStorageService? blobs = null, IToastService? toasts = null` defaulting to the existing mocks (other tests untouched). Add `using Percolator.Desktop.Common.Windowing;` (for `IWindowHandle`, a marker interface), `using Percolator.PluginSdk;`, and `using System.IO;` if absent. `CreateViewModel()` is currently parameterless (~25 ctor args, positional) — the added optional parameters just feed `dialogs ?? _dialogServiceMock.Object` etc. into the existing ctor slots.
 
 ```csharp
 private sealed class FakeDialogService : IDialogService
